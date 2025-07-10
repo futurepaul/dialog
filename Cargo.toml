@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "dialog_cli", "dialog_lib", "dialog_tui", "integration",
+    "dialog_cli", "dialog_lib", "dialog_mls", "dialog_tui", "integration",
 ]
 resolver = "2"
 

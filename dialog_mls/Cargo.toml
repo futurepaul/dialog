@@ -1,0 +1,26 @@
+[package]
+name = "dialog_mls"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+openmls = "0.6"
+openmls_traits = "0.3"
+openmls_rust_crypto = "0.3"
+openmls_memory_storage = "0.3"
+openmls_basic_credential = "0.3"
+tls_codec = "0.4"
+nostr = { workspace = true }
+nostr-sdk = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+# For interop testing
+nostr-mls = { workspace = true }
+nostr-mls-memory-storage = { workspace = true }
