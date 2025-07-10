@@ -34,6 +34,9 @@ pub enum DialogError {
     
     #[error("Nostr SDK error: {0}")]
     NostrSdk(#[from] nostr_sdk::client::Error),
+    
+    #[error("MLS Processor error: {0}")]
+    MlsProcessor(String),
 }
 
 pub type Result<T> = std::result::Result<T, DialogError>;

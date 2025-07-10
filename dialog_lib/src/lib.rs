@@ -4,12 +4,16 @@ pub mod service;
 pub mod mls_service;
 pub mod config;
 pub mod storage;
+pub mod unified_store;
+pub mod mls_processor;
+pub mod unified_service;
 
 // Re-export commonly used types
 pub use types::*;
 pub use errors::*;
 pub use service::MlsService;
 pub use mls_service::{RealMlsService, RealMlsServiceBuilder};
+pub use unified_service::UnifiedMlsService;
 pub use config::DialogConfig;
 pub use storage::{StorageBackend, NostrMlsStorage};
 
@@ -41,7 +45,7 @@ impl DialogLib {
             .ok_or_else(|| DialogError::General("No relay URLs configured".into()))?
             .clone();
         let service: Arc<dyn MlsService> = Arc::new(
-            RealMlsService::new(keys, relay_url).await?
+            UnifiedMlsService::new(keys, relay_url).await?
         );
         Ok(Self { service })
     }
@@ -53,7 +57,7 @@ impl DialogLib {
             .ok_or_else(|| DialogError::General("No relay URLs configured".into()))?
             .clone();
         let service: Arc<dyn MlsService> = Arc::new(
-            RealMlsService::new(keys, relay_url).await?
+            UnifiedMlsService::new(keys, relay_url).await?
         );
         Ok(Self { service })
     }
@@ -62,7 +66,7 @@ impl DialogLib {
     pub async fn new_with_relay(relay_url: impl Into<String>) -> Result<Self> {
         let keys = nostr_mls::prelude::Keys::generate();
         let service: Arc<dyn MlsService> = Arc::new(
-            RealMlsService::new(keys, relay_url.into()).await?
+            UnifiedMlsService::new(keys, relay_url.into()).await?
         );
         Ok(Self { service })
     }
@@ -70,21 +74,22 @@ impl DialogLib {
     /// Create a new DialogLib instance with specific keys and relay URL
     pub async fn new_with_keys_and_relay(keys: nostr_mls::prelude::Keys, relay_url: impl Into<String>) -> Result<Self> {
         let service: Arc<dyn MlsService> = Arc::new(
-            RealMlsService::new(keys, relay_url.into()).await?
+            UnifiedMlsService::new(keys, relay_url.into()).await?
         );
         Ok(Self { service })
     }
     
     /// Create a new DialogLib instance with custom storage backend
     pub async fn new_with_storage(keys: nostr_mls::prelude::Keys, relay_url: impl Into<String>, storage_backend: StorageBackend) -> Result<Self> {
-        let service: Arc<dyn MlsService> = Arc::new(
-            RealMlsService::builder()
-                .keys(keys)
-                .relay_url(relay_url)
-                .storage_backend(storage_backend)
-                .build()
-                .await?
-        );
+        let relay_str = relay_url.into();
+        let service: Arc<dyn MlsService> = match storage_backend {
+            StorageBackend::Memory => Arc::new(
+                UnifiedMlsService::new(keys, relay_str).await?
+            ),
+            StorageBackend::Sqlite { path } => Arc::new(
+                UnifiedMlsService::new_with_storage(keys, relay_str, path).await?
+            ),
+        };
         Ok(Self { service })
     }
     
@@ -167,8 +172,10 @@ impl DialogLib {
     
     /// Connect to the relay
     pub async fn connect(&self) -> Result<()> {
-        // We need to access the concrete RealMlsService, not the trait
-        if let Some(real_service) = self.service.as_any().downcast_ref::<RealMlsService>() {
+        // We need to access the concrete service, not the trait
+        if let Some(unified_service) = self.service.as_any().downcast_ref::<UnifiedMlsService>() {
+            unified_service.connect().await
+        } else if let Some(real_service) = self.service.as_any().downcast_ref::<RealMlsService>() {
             real_service.connect().await
         } else {
             Err(DialogError::General("Service does not support connection".into()))
