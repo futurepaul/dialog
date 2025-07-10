@@ -13,6 +13,7 @@ pub mod constants;
 pub mod crypto_provider;
 pub mod error;
 pub mod extension;
+pub mod groups;
 pub mod key_packages;
 
 pub use constants::DEFAULT_CIPHERSUITE;

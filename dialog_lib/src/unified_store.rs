@@ -1,8 +1,13 @@
 use nostr_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
+use nostr::{SingleLetterTag, Alphabet, Tag, TagKind};
+use tempfile::TempDir;
+
+mod lmdb_backend;
+use lmdb_backend::LmdbBackend;
 
 #[derive(Debug, Error)]
 pub enum UnifiedStoreError {
@@ -12,6 +17,8 @@ pub enum UnifiedStoreError {
     Serialization(#[from] serde_json::Error),
     #[error("Event builder error: {0}")]
     EventBuilder(#[from] nostr::event::builder::Error),
+    #[error("Tag error: {0}")]
+    Tag(#[from] nostr::event::tag::Error),
     #[error("Encryption error: {0}")]
     Encryption(String),
 }
@@ -30,56 +37,43 @@ pub const KIND_GROUP_STATE_CACHE: Kind = Kind::Custom(29002);
 pub const KIND_PROCESSING_CHECKPOINT: Kind = Kind::Custom(29003);
 
 pub struct UnifiedEventStore {
-    // For now, we'll store events in memory
-    // Later we can add LMDB support when we figure out the correct imports
-    events: Arc<tokio::sync::RwLock<Vec<Event>>>,
+    backend: Arc<LmdbBackend>,
     keys: Keys,
+    path: PathBuf,
 }
 
 impl UnifiedEventStore {
-    pub async fn new_lmdb<P: AsRef<Path>>(_path: P, keys: Keys) -> Result<Self> {
-        // For now, just use memory storage
-        // TODO: Add LMDB support when we figure out the correct imports
+    pub fn new<P: AsRef<Path>>(path: P, keys: Keys) -> Result<Self> {
+        let backend = LmdbBackend::new(&path)?;
         Ok(Self {
-            events: Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            backend: Arc::new(backend),
             keys,
+            path: path.as_ref().to_path_buf(),
         })
     }
-
-    pub async fn new_memory(keys: Keys) -> Result<Self> {
-        Ok(Self {
-            events: Arc::new(tokio::sync::RwLock::new(Vec::new())),
-            keys,
-        })
+    
+    /// Convenience constructor for tests that automatically cleans up
+    pub fn new_temp(keys: Keys) -> Result<(Self, TempDir)> {
+        let temp_dir = TempDir::new()
+            .map_err(|e| UnifiedStoreError::Database(format!("Failed to create temp dir: {}", e)))?;
+        let store = Self::new(temp_dir.path(), keys)?;
+        Ok((store, temp_dir))
     }
 
     pub async fn store_event(&self, event: Event) -> Result<()> {
-        let mut events = self.events.write().await;
-        // Simple deduplication by event ID
-        if !events.iter().any(|e| e.id == event.id) {
-            events.push(event);
-        }
-        Ok(())
+        self.backend.store_event(&event)
     }
 
     pub async fn query_events(&self, filter: Filter) -> Result<Vec<Event>> {
-        let events = self.events.read().await;
-        let filtered: Vec<Event> = events.iter()
-            .filter(|event| filter.match_event(event))
-            .cloned()
-            .collect();
-        Ok(filtered)
+        self.backend.query_by_filter(&filter)
     }
 
     pub async fn get_event(&self, id: EventId) -> Result<Option<Event>> {
-        let events = self.events.read().await;
-        Ok(events.iter().find(|e| e.id == id).cloned())
+        self.backend.get_event(&id.to_string())
     }
 
     pub async fn delete_event(&self, id: EventId) -> Result<()> {
-        let mut events = self.events.write().await;
-        events.retain(|e| e.id != id);
-        Ok(())
+        self.backend.delete_event(&id.to_string())
     }
 
     pub async fn cache_mls_state(
@@ -96,9 +90,12 @@ impl UnifiedEventStore {
             MlsStateType::ProcessingCheckpoint => KIND_PROCESSING_CHECKPOINT,
         };
         
+        let group_id_hex = hex::encode(group_id);
+        let group_tag = Tag::parse(["group", &group_id_hex])?;
+        let cached_at_tag = Tag::parse(["cached_at", &Timestamp::now().to_string()])?;
+        
         let event = EventBuilder::new(kind, encrypted)
-            .custom_tag("group", vec![hex::encode(group_id)])
-            .custom_tag("cached_at", vec![Timestamp::now().to_string()])
+            .tags([group_tag, cached_at_tag])
             .sign_with_keys(&self.keys)?;
         
         self.store_event(event).await
@@ -115,11 +112,23 @@ impl UnifiedEventStore {
             MlsStateType::ProcessingCheckpoint => KIND_PROCESSING_CHECKPOINT,
         };
         
+        let group_id_hex = hex::encode(group_id);
+        
+        // Filter by kind - for now don't filter by group tag in the query
+        // TODO: Use proper filter API when available
         let filter = Filter::new()
-            .kind(kind)
-            .custom_tag("group", vec![hex::encode(group_id)]);
+            .kind(kind);
         
         let mut events = self.query_events(filter).await?;
+        
+        // Filter by group tag manually
+        events.retain(|event| {
+            event.tags.iter().any(|tag| {
+                let tag_values = tag.as_slice();
+                tag_values.len() >= 2 && tag_values[0] == "group" && tag_values[1] == group_id_hex
+            })
+        });
+        
         events.sort_by_key(|e| std::cmp::Reverse(e.created_at));
         
         if let Some(event) = events.first() {
@@ -140,7 +149,7 @@ impl UnifiedEventStore {
         for kind in kinds {
             let filter = Filter::new()
                 .kind(kind)
-                .custom_tag("group", vec![hex::encode(group_id)]);
+                .custom_tag(SingleLetterTag::lowercase(Alphabet::G), hex::encode(group_id));
             
             let events = self.query_events(filter).await?;
             for event in events {
@@ -159,7 +168,7 @@ impl UnifiedEventStore {
                 Kind::MlsWelcome,
                 Kind::GiftWrap,
             ])
-            .custom_tag("h", vec![hex::encode(group_id)]);
+            .custom_tag(SingleLetterTag::lowercase(Alphabet::H), hex::encode(group_id));
         
         self.query_events(filter).await
     }
@@ -175,13 +184,7 @@ impl UnifiedEventStore {
             .filter_map(|event| {
                 event.tags
                     .iter()
-                    .find(|tag| {
-                        if let Some(tag_kind) = tag.as_standardized() {
-                            matches!(tag_kind, TagStandard::Custom(custom_tag) if custom_tag.as_ref().map(|s| s.as_str()) == Some("group"))
-                        } else {
-                            false
-                        }
-                    })
+                    .find(|tag| tag.kind() == TagKind::from("group"))
                     .and_then(|tag| tag.content())
                     .and_then(|group_hex| hex::decode(group_hex).ok())
             })
@@ -191,6 +194,12 @@ impl UnifiedEventStore {
         groups.dedup();
         
         Ok(groups)
+    }
+    
+    pub async fn get_unpublished_events(&self) -> Result<Vec<Event>> {
+        // For now, return all events
+        // TODO: Track which events have been published
+        self.backend.get_all_events()
     }
 
     fn encrypt_for_self(&self, data: &[u8]) -> Result<String> {
@@ -245,4 +254,211 @@ pub struct ProcessingCheckpoint {
     pub last_processed_event: EventId,
     pub last_processed_timestamp: Timestamp,
     pub processed_count: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::test_helpers::*;
+    
+    #[tokio::test]
+    async fn test_event_deduplication() {
+        let (store, _temp_dir, keys) = create_test_store();
+        
+        // Create an event with specific content to get deterministic ID
+        let event = create_test_event("test deduplication", Kind::TextNote, &keys);
+        
+        // Store same event twice
+        store.store_event(event.clone()).await.unwrap();
+        store.store_event(event.clone()).await.unwrap();
+        
+        // Should only have one copy
+        let events = store.query_events(Filter::new()).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, event.id);
+    }
+    
+    #[tokio::test]
+    async fn test_event_filtering() {
+        let (store, _temp_dir, keys) = create_test_store();
+        
+        // Store different kinds of events
+        let text_event = create_test_event("text note", Kind::TextNote, &keys);
+        let key_package_event = create_test_event("key package", Kind::MlsKeyPackage, &keys);
+        let group_message_event = create_test_event("group message", Kind::MlsGroupMessage, &keys);
+        
+        store.store_event(text_event).await.unwrap();
+        store.store_event(key_package_event).await.unwrap();
+        store.store_event(group_message_event).await.unwrap();
+        
+        // Query by kind
+        let filter = Filter::new().kind(Kind::MlsKeyPackage);
+        let events = store.query_events(filter).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, Kind::MlsKeyPackage);
+        
+        // Query multiple kinds
+        let filter = Filter::new().kinds([Kind::MlsKeyPackage, Kind::MlsGroupMessage]);
+        let events = store.query_events(filter).await.unwrap();
+        assert_eq!(events.len(), 2);
+    }
+    
+    #[tokio::test]
+    async fn test_mls_state_caching() {
+        let (store, _temp_dir, _keys) = create_test_store();
+        let group_id = b"test_group_id";
+        let state_data = b"encrypted_state_data";
+        
+        // Cache state
+        store.cache_mls_state(
+            group_id,
+            MlsStateType::GroupStateCache,
+            state_data.to_vec()
+        ).await.unwrap();
+        
+        // Retrieve state
+        let cached = store.get_cached_mls_state(
+            group_id,
+            MlsStateType::GroupStateCache
+        ).await.unwrap();
+        
+        assert_eq!(cached, Some(state_data.to_vec()));
+        
+        // Cache newer state
+        let new_state_data = b"new_encrypted_state_data";
+        store.cache_mls_state(
+            group_id,
+            MlsStateType::GroupStateCache,
+            new_state_data.to_vec()
+        ).await.unwrap();
+        
+        // Should retrieve the newest state
+        let cached = store.get_cached_mls_state(
+            group_id,
+            MlsStateType::GroupStateCache
+        ).await.unwrap();
+        
+        assert_eq!(cached, Some(new_state_data.to_vec()));
+    }
+    
+    #[tokio::test]
+    async fn test_cache_different_types() {
+        let (store, _temp_dir, _keys) = create_test_store();
+        let group_id = b"test_group";
+        
+        // Cache different types
+        store.cache_mls_state(group_id, MlsStateType::DecryptedMessageCache, b"messages".to_vec()).await.unwrap();
+        store.cache_mls_state(group_id, MlsStateType::GroupStateCache, b"group_state".to_vec()).await.unwrap();
+        store.cache_mls_state(group_id, MlsStateType::ProcessingCheckpoint, b"checkpoint".to_vec()).await.unwrap();
+        
+        // Retrieve each type
+        let messages = store.get_cached_mls_state(group_id, MlsStateType::DecryptedMessageCache).await.unwrap();
+        let group_state = store.get_cached_mls_state(group_id, MlsStateType::GroupStateCache).await.unwrap();
+        let checkpoint = store.get_cached_mls_state(group_id, MlsStateType::ProcessingCheckpoint).await.unwrap();
+        
+        assert_eq!(messages, Some(b"messages".to_vec()));
+        assert_eq!(group_state, Some(b"group_state".to_vec()));
+        assert_eq!(checkpoint, Some(b"checkpoint".to_vec()));
+    }
+    
+    #[tokio::test]
+    async fn test_clear_cache_for_group() {
+        let (store, _temp_dir, _keys) = create_test_store();
+        let group_id = b"test_group";
+        
+        // Cache multiple states
+        store.cache_mls_state(group_id, MlsStateType::DecryptedMessageCache, b"messages".to_vec()).await.unwrap();
+        store.cache_mls_state(group_id, MlsStateType::GroupStateCache, b"state".to_vec()).await.unwrap();
+        
+        // Clear cache
+        store.clear_cache_for_group(group_id).await.unwrap();
+        
+        // Should be empty
+        let messages = store.get_cached_mls_state(group_id, MlsStateType::DecryptedMessageCache).await.unwrap();
+        let state = store.get_cached_mls_state(group_id, MlsStateType::GroupStateCache).await.unwrap();
+        
+        assert_eq!(messages, None);
+        assert_eq!(state, None);
+    }
+    
+    #[tokio::test]
+    async fn test_get_all_groups() {
+        let (store, _temp_dir, _keys) = create_test_store();
+        
+        // Cache states for different groups
+        let group1 = b"group_1";
+        let group2 = b"group_2";
+        let group3 = b"group_3";
+        
+        store.cache_mls_state(group1, MlsStateType::GroupStateCache, b"state1".to_vec()).await.unwrap();
+        store.cache_mls_state(group2, MlsStateType::GroupStateCache, b"state2".to_vec()).await.unwrap();
+        store.cache_mls_state(group3, MlsStateType::GroupStateCache, b"state3".to_vec()).await.unwrap();
+        
+        // Also cache other types (should not be included)
+        store.cache_mls_state(group1, MlsStateType::DecryptedMessageCache, b"messages".to_vec()).await.unwrap();
+        
+        let groups = store.get_all_groups().await.unwrap();
+        assert_eq!(groups.len(), 3);
+        
+        // Should be sorted
+        assert!(groups.contains(&group1.to_vec()));
+        assert!(groups.contains(&group2.to_vec()));
+        assert!(groups.contains(&group3.to_vec()));
+    }
+    
+    #[tokio::test]
+    async fn test_get_mls_events_for_group() {
+        let (store, _temp_dir, keys) = create_test_store();
+        let group_id = b"test_group";
+        let group_id_hex = hex::encode(group_id);
+        
+        // Create events with group tag
+        let h_tag = Tag::parse(["h", &group_id_hex]).unwrap();
+        
+        let key_package = create_tagged_event("key package", Kind::MlsKeyPackage, vec![h_tag.clone()], &keys);
+        let welcome = create_tagged_event("welcome", Kind::MlsWelcome, vec![h_tag.clone()], &keys);
+        let group_msg = create_tagged_event("message", Kind::MlsGroupMessage, vec![h_tag.clone()], &keys);
+            
+        // Store events
+        store.store_event(key_package).await.unwrap();
+        store.store_event(welcome).await.unwrap();
+        store.store_event(group_msg).await.unwrap();
+        
+        // Also store unrelated event
+        let unrelated = create_test_event("unrelated", Kind::TextNote, &keys);
+        store.store_event(unrelated).await.unwrap();
+        
+        // Get MLS events for group
+        let events = store.get_mls_events_for_group(group_id).await.unwrap();
+        assert_eq!(events.len(), 3);
+        
+        // Check all are MLS events
+        for event in events {
+            assert!(matches!(event.kind, 
+                Kind::MlsKeyPackage | Kind::MlsWelcome | Kind::MlsGroupMessage | Kind::GiftWrap
+            ));
+        }
+    }
+    
+    #[tokio::test]
+    async fn test_event_crud_operations() {
+        let (store, _temp_dir, keys) = create_test_store();
+        
+        // Create and store event
+        let event = create_test_event("test content", Kind::TextNote, &keys);
+        let event_id = event.id;
+        
+        store.store_event(event.clone()).await.unwrap();
+        
+        // Get event by ID
+        let retrieved = store.get_event(event_id).await.unwrap();
+        assert_eq!(retrieved, Some(event.clone()));
+        
+        // Delete event
+        store.delete_event(event_id).await.unwrap();
+        
+        // Should be gone
+        let retrieved = store.get_event(event_id).await.unwrap();
+        assert_eq!(retrieved, None);
+    }
 }

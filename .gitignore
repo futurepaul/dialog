@@ -112,3 +112,6 @@ prompts/
 
 # New code block
 .dialog_cli_data/
+
+# Vendor dependencies
+vendor/

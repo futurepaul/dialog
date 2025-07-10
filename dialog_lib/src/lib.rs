@@ -1,21 +1,23 @@
 pub mod types;
 pub mod errors;
 pub mod service;
-pub mod mls_service;
 pub mod config;
-pub mod storage;
 pub mod unified_store;
 pub mod mls_processor;
 pub mod unified_service;
+
+#[cfg(test)]
+mod test_utils;
 
 // Re-export commonly used types
 pub use types::*;
 pub use errors::*;
 pub use service::MlsService;
-pub use mls_service::{RealMlsService, RealMlsServiceBuilder};
 pub use unified_service::UnifiedMlsService;
 pub use config::DialogConfig;
-pub use storage::{StorageBackend, NostrMlsStorage};
+
+// Re-export unified store types
+pub use unified_store::{UnifiedEventStore, MlsStateType};
 
 // Re-export Nostr-MLS types to eliminate direct dependencies in UIs
 pub use nostr_mls::prelude::{
@@ -79,19 +81,14 @@ impl DialogLib {
         Ok(Self { service })
     }
     
-    /// Create a new DialogLib instance with custom storage backend
-    pub async fn new_with_storage(keys: nostr_mls::prelude::Keys, relay_url: impl Into<String>, storage_backend: StorageBackend) -> Result<Self> {
-        let relay_str = relay_url.into();
-        let service: Arc<dyn MlsService> = match storage_backend {
-            StorageBackend::Memory => Arc::new(
-                UnifiedMlsService::new(keys, relay_str).await?
-            ),
-            StorageBackend::Sqlite { path } => Arc::new(
-                UnifiedMlsService::new_with_storage(keys, relay_str, path).await?
-            ),
-        };
+    /// Create a new DialogLib instance with persistent storage
+    pub async fn new_with_storage(keys: nostr_mls::prelude::Keys, relay_url: impl Into<String>, storage_path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let service: Arc<dyn MlsService> = Arc::new(
+            UnifiedMlsService::new_with_storage(keys, relay_url.into(), storage_path).await?
+        );
         Ok(Self { service })
     }
+    
     
     /// Get all contacts
     pub async fn get_contacts(&self) -> Result<Vec<Contact>> {
@@ -175,8 +172,6 @@ impl DialogLib {
         // We need to access the concrete service, not the trait
         if let Some(unified_service) = self.service.as_any().downcast_ref::<UnifiedMlsService>() {
             unified_service.connect().await
-        } else if let Some(real_service) = self.service.as_any().downcast_ref::<RealMlsService>() {
-            real_service.connect().await
         } else {
             Err(DialogError::General("Service does not support connection".into()))
         }

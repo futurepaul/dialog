@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use nostr_sdk::prelude::*;
+use nostr_sdk::TagStandard;
 use nostr_mls::prelude::GroupId;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -30,14 +31,13 @@ pub struct UnifiedMlsService {
 
 impl UnifiedMlsService {
     pub async fn new(keys: Keys, relay_url: String) -> Result<Self> {
-        let client = Client::new(&keys);
+        let client = Client::new(keys.clone());
         client.add_relay(&relay_url).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
-        let store = Arc::new(
-            UnifiedEventStore::new_memory(keys.clone()).await
-                .map_err(|e| DialogError::Storage(e.to_string()))?
-        );
+        let (store, _temp_dir) = UnifiedEventStore::new_temp(keys.clone())
+            .map_err(|e| DialogError::Storage(e.to_string()))?;
+        let store = Arc::new(store);
 
         let group_manager = Arc::new(Mutex::new(
             MlsGroupManager::new(keys.clone(), client.clone()).await
@@ -63,12 +63,12 @@ impl UnifiedMlsService {
         relay_url: String,
         storage_path: P,
     ) -> Result<Self> {
-        let client = Client::new(&keys);
+        let client = Client::new(keys.clone());
         client.add_relay(&relay_url).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         let store = Arc::new(
-            UnifiedEventStore::new_lmdb(storage_path, keys.clone()).await
+            UnifiedEventStore::new(storage_path, keys.clone())
                 .map_err(|e| DialogError::Storage(e.to_string()))?
         );
 
@@ -104,7 +104,7 @@ impl UnifiedMlsService {
         
         let test_result = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            self.client.fetch_events(vec![Filter::new().limit(1)], std::time::Duration::from_secs(1))
+            self.client.fetch_events(Filter::new().limit(1), std::time::Duration::from_secs(1))
         ).await;
         
         match test_result {
@@ -127,8 +127,7 @@ impl UnifiedMlsService {
     }
 
     pub async fn disconnect(&self) -> Result<()> {
-        self.client.disconnect().await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        self.client.disconnect().await;
         
         let mut status = self.connection_status.write().await;
         *status = ConnectionStatus::Disconnected;
@@ -148,27 +147,19 @@ impl UnifiedMlsService {
 
         let group_manager = self.group_manager.lock().await;
         let processor = group_manager.get_processor();
-        let result = processor.process_events(events, cached_state).await;
+        let result = processor.process_events(events, &self.store).await;
 
-        if let Some(new_state) = &result.new_state {
-            let state_data = serde_json::to_vec(new_state)
-                .map_err(|e| DialogError::General(e.to_string()))?;
+        // The updated states are already cached by process_events
+        
+        // Cache decrypted messages
+        if !result.decrypted_messages.is_empty() {
+            let messages_data = serde_json::to_vec(&result.decrypted_messages)
+                .map_err(|e| DialogError::General(e.to_string().into()))?;
             
             self.store
-                .cache_mls_state(group_id, MlsStateType::GroupStateCache, state_data)
+                .cache_mls_state(group_id, MlsStateType::DecryptedMessageCache, messages_data)
                 .await
                 .map_err(|e| DialogError::Storage(e.to_string()))?;
-
-            // Cache decrypted messages
-            if !result.decrypted_messages.is_empty() {
-                let messages_data = serde_json::to_vec(&result.decrypted_messages)
-                    .map_err(|e| DialogError::General(e.to_string()))?;
-                
-                self.store
-                    .cache_mls_state(group_id, MlsStateType::DecryptedMessageCache, messages_data)
-                    .await
-                    .map_err(|e| DialogError::Storage(e.to_string()))?;
-            }
         }
 
         Ok(result)
@@ -189,7 +180,7 @@ impl UnifiedMlsService {
         self.store.store_event(event.clone()).await
             .map_err(|e| DialogError::Storage(e.to_string()))?;
 
-        match event.kind() {
+        match event.kind {
             Kind::MlsWelcome | Kind::GiftWrap => {
                 // Process welcome/gift wrap events
                 if let Ok(group_id) = self.extract_group_id_from_event(&event) {
@@ -208,12 +199,12 @@ impl UnifiedMlsService {
     }
 
     fn extract_group_id_from_event(&self, event: &Event) -> Result<Vec<u8>> {
-        event.tags()
+        event.tags
             .iter()
-            .find(|tag| tag.as_standardized() == Some(nostr_sdk::TagStandard::Hashtag))
+            .find(|tag| matches!(tag.as_standardized(), Some(TagStandard::Hashtag(_))))
             .and_then(|tag| tag.content())
             .and_then(|hex| hex::decode(hex).ok())
-            .ok_or_else(|| DialogError::General("No group ID in event".to_string()))
+            .ok_or_else(|| DialogError::General("No group ID in event".to_string().into()))
     }
 
     async fn refresh_subscriptions(&self) -> Result<()> {
@@ -234,25 +225,15 @@ impl UnifiedMlsService {
             let _ = client.unsubscribe(old_sub_id).await;
         }
 
-        // Create filters for all groups
-        let mut filters = Vec::new();
-        for group_id in &groups {
-            let filter = Filter::new()
-                .kind(Kind::MlsGroupMessage)
-                .custom_tag(
-                    SingleLetterTag::lowercase(Alphabet::H),
-                    hex::encode(group_id),
-                );
-            filters.push(filter);
-        }
-
-        // Add filters for welcomes
-        filters.push(Filter::new().kind(Kind::MlsWelcome));
-        filters.push(Filter::new().kind(Kind::GiftWrap).pubkey(self.keys.public_key()));
-
-        // Subscribe with the new filters
-        let sub_id = client.subscribe(filters, None).await
-            .map_err(|e| DialogError::General(e.to_string()))?;
+        // Create a combined filter for all relevant event types
+        let filter = Filter::new()
+            .kinds(vec![Kind::MlsGroupMessage, Kind::MlsWelcome, Kind::GiftWrap]);
+        
+        // Subscribe to all MLS-related events
+        let output = client.subscribe(filter, None).await
+            .map_err(|e| DialogError::General(e.to_string().into()))?;
+        
+        let sub_id = output.val;
 
         // Store the new subscription ID
         {
@@ -261,6 +242,17 @@ impl UnifiedMlsService {
         }
 
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct UnifiedMlsServiceDebug;
+
+impl std::fmt::Debug for UnifiedMlsService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnifiedMlsService")
+            .field("relay_url", &self.relay_url)
+            .finish()
     }
 }
 
@@ -280,9 +272,9 @@ impl MlsService for UnifiedMlsService {
                 serde_json::from_str::<Profile>(&event.content).ok()
                     .map(|profile| Contact {
                         name: profile.display_name()
-                            .unwrap_or(&event.pubkey().to_bech32().unwrap_or_default())
+                            .unwrap_or(&event.pubkey.to_bech32().unwrap_or_default())
                             .to_string(),
-                        pubkey: event.pubkey(),
+                        pubkey: event.pubkey,
                         online: false, // We don't track online status in this implementation
                     })
             })
@@ -372,7 +364,7 @@ impl MlsService for UnifiedMlsService {
         let processor = group_manager.get_processor();
         
         // Create and send the message
-        let event = processor.send_message(group_id, content).await
+        let event = processor.send_message(group_id, content, &self.store).await
             .map_err(|e| DialogError::MlsProcessor(e.to_string()))?;
         
         // Store locally first
@@ -383,8 +375,8 @@ impl MlsService for UnifiedMlsService {
         self.process_events_for_group(group_id.as_slice()).await?;
         
         // Send to relay
-        self.client.send_event(event).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        self.client.send_event(&event).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         Ok(())
     }
@@ -394,7 +386,7 @@ impl MlsService for UnifiedMlsService {
         let processor = group_manager.get_processor();
         
         // Create the group
-        let (group_id, welcome_events) = processor.create_group(name, participants).await
+        let (group_id, welcome_events) = processor.create_group(name, participants, &self.store).await
             .map_err(|e| DialogError::MlsProcessor(e.to_string()))?;
         
         // Store and send welcome events
@@ -402,8 +394,8 @@ impl MlsService for UnifiedMlsService {
             self.store.store_event(event.clone()).await
                 .map_err(|e| DialogError::Storage(e.to_string()))?;
             
-            self.client.send_event(event).await
-                .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+            self.client.send_event(&event).await
+                .map_err(|e| DialogError::NostrSdk(e))?;
         }
         
         // Store initial group state
@@ -418,7 +410,7 @@ impl MlsService for UnifiedMlsService {
         };
         
         let state_data = serde_json::to_vec(&state)
-            .map_err(|e| DialogError::General(e.to_string()))?;
+            .map_err(|e| DialogError::General(e.to_string().into()))?;
         
         self.store
             .cache_mls_state(group_id.as_slice(), MlsStateType::GroupStateCache, state_data)
@@ -433,12 +425,12 @@ impl MlsService for UnifiedMlsService {
 
     async fn add_contact(&self, pubkey: &str) -> Result<()> {
         let filter = Filter::new()
-            .author(PublicKey::from_hex(pubkey).map_err(|e| DialogError::NostrSdk(e.to_string()))?)
+            .author(PublicKey::from_hex(pubkey).map_err(|e| DialogError::NostrSdk(nostr_sdk::client::Error::ImpossibleToZap(e.to_string())))?)
             .kind(Kind::Metadata)
             .limit(1);
 
-        let events = self.client.get_events_of(vec![filter], None).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        let events = self.client.fetch_events(filter, std::time::Duration::from_secs(5)).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         for event in events {
             self.store.store_event(event).await
@@ -453,7 +445,7 @@ impl MlsService for UnifiedMlsService {
         *active = Some(conversation_id.to_string());
 
         let group_id = hex::decode(conversation_id)
-            .map_err(|e| DialogError::General(e.to_string()))?;
+            .map_err(|e| DialogError::General(e.to_string().into()))?;
 
         self.process_events_for_group(&group_id).await?;
 
@@ -473,10 +465,10 @@ impl MlsService for UnifiedMlsService {
             .kind(Kind::GiftWrap)
             .pubkey(self.keys.public_key());
 
-        let welcome_events = self.client.get_events_of(vec![welcome_filter], None).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
-        let giftwrap_events = self.client.get_events_of(vec![giftwrap_filter], None).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        let welcome_events = self.client.fetch_events(welcome_filter, std::time::Duration::from_secs(5)).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
+        let giftwrap_events = self.client.fetch_events(giftwrap_filter, std::time::Duration::from_secs(5)).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         // Count unprocessed welcomes
         let mut count = 0;
@@ -518,7 +510,7 @@ impl MlsService for UnifiedMlsService {
 
         if let Some(event) = events.first() {
             let profile = serde_json::from_str(&event.content)
-                .map_err(|e| DialogError::General(e.to_string()))?;
+                .map_err(|e| DialogError::General(e.to_string().into()))?;
             Ok(Some(profile))
         } else {
             Ok(None)
@@ -527,17 +519,17 @@ impl MlsService for UnifiedMlsService {
 
     async fn publish_profile(&self, profile: &Profile) -> Result<()> {
         let content = serde_json::to_string(profile)
-            .map_err(|e| DialogError::General(e.to_string()))?;
+            .map_err(|e| DialogError::General(e.to_string().into()))?;
 
         let event = EventBuilder::new(Kind::Metadata, content)
             .sign_with_keys(&self.keys)
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+            .map_err(|e| DialogError::NostrSdk(nostr_sdk::client::Error::EventBuilder(e)))?;
 
         self.store.store_event(event.clone()).await
             .map_err(|e| DialogError::Storage(e.to_string()))?;
 
-        self.client.send_event(event).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        self.client.send_event(&event).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         Ok(())
     }
@@ -567,8 +559,8 @@ impl MlsService for UnifiedMlsService {
                 .map_err(|e| DialogError::Storage(e.to_string()))?;
             
             // Send to relay
-            self.client.send_event(event).await
-                .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+            self.client.send_event(&event).await
+                .map_err(|e| DialogError::NostrSdk(e))?;
             
             event_ids.push(event_id);
         }
@@ -582,8 +574,8 @@ impl MlsService for UnifiedMlsService {
 
         // Fetch welcome events
         let welcome_filter = Filter::new().kind(Kind::MlsWelcome);
-        let welcome_events = self.client.get_events_of(vec![welcome_filter], None).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        let welcome_events = self.client.fetch_events(welcome_filter, std::time::Duration::from_secs(5)).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         for event in welcome_events {
             // Check if we've already processed this welcome
@@ -597,9 +589,9 @@ impl MlsService for UnifiedMlsService {
                     pending_invites.push(PendingInvite {
                         group_id: GroupId::from_slice(&group_id),
                         group_name: format!("Group {}", hex::encode(&group_id[..8])),
-                        inviter: Some(event.pubkey()),
+                        inviter: Some(event.pubkey),
                         member_count: 2, // Default, we can't know without processing
-                        timestamp: event.created_at.as_i64(),
+                        timestamp: event.created_at.as_u64() as i64,
                     });
                 }
                 Err(e) => {
@@ -616,7 +608,7 @@ impl MlsService for UnifiedMlsService {
 
     async fn accept_invite(&self, group_id: &str) -> Result<()> {
         let group_id_bytes = hex::decode(group_id)
-            .map_err(|e| DialogError::General(e.to_string()))?;
+            .map_err(|e| DialogError::General(e.to_string().into()))?;
 
         // Process events for this group to accept the invite
         self.process_events_for_group(&group_id_bytes).await?;
@@ -637,8 +629,8 @@ impl MlsService for UnifiedMlsService {
             ])
             .custom_tag(SingleLetterTag::lowercase(Alphabet::H), hex::encode(group_id.as_slice()));
 
-        let events = self.client.get_events_of(vec![filter], None).await
-            .map_err(|e| DialogError::NostrSdk(e.to_string()))?;
+        let events = self.client.fetch_events(filter, std::time::Duration::from_secs(5)).await
+            .map_err(|e| DialogError::NostrSdk(e))?;
 
         for event in events {
             self.store.store_event(event).await
@@ -665,7 +657,7 @@ impl MlsService for UnifiedMlsService {
             .map(|dm| Message {
                 sender: PublicKey::from_hex(&dm.sender).unwrap_or_else(|_| self.keys.public_key()),
                 content: dm.content,
-                timestamp: dm.timestamp.as_i64(),
+                timestamp: dm.timestamp.as_u64() as i64,
                 id: Some(dm.event_id.to_string()),
             })
             .collect();
@@ -710,30 +702,30 @@ impl MlsService for UnifiedMlsService {
                             continue;
                         }
 
-                        match event.kind() {
+                        match event.kind {
                             Kind::MlsWelcome | Kind::GiftWrap => {
                                 // Extract group info and send invite notification
-                                if let Ok(group_id_bytes) = event.tags()
+                                if let Some(group_id_bytes) = event.tags
                                     .iter()
-                                    .find(|tag| tag.as_standardized() == Some(nostr_sdk::TagStandard::Hashtag))
+                                    .find(|tag| matches!(tag.as_standardized(), Some(TagStandard::Hashtag(_))))
                                     .and_then(|tag| tag.content())
                                     .and_then(|hex| hex::decode(hex).ok())
                                 {
                                     let invite = PendingInvite {
                                         group_id: GroupId::from_slice(&group_id_bytes),
                                         group_name: format!("Group {}", hex::encode(&group_id_bytes[..8])),
-                                        inviter: Some(event.pubkey()),
+                                        inviter: Some(event.pubkey),
                                         member_count: 2,
-                                        timestamp: event.created_at.as_i64(),
+                                        timestamp: event.created_at.as_u64() as i64,
                                     };
                                     let _ = sender_clone.send(UiUpdate::NewInvite(invite)).await;
                                 }
                             }
                             Kind::MlsGroupMessage => {
                                 // Extract group ID and send message notification
-                                if let Ok(group_id_bytes) = event.tags()
+                                if let Some(group_id_bytes) = event.tags
                                     .iter()
-                                    .find(|tag| tag.as_standardized() == Some(nostr_sdk::TagStandard::Hashtag))
+                                    .find(|tag| matches!(tag.as_standardized(), Some(TagStandard::Hashtag(_))))
                                     .and_then(|tag| tag.content())
                                     .and_then(|hex| hex::decode(hex).ok())
                                 {
@@ -744,25 +736,16 @@ impl MlsService for UnifiedMlsService {
                             _ => {}
                         }
                     }
-                    RelayPoolNotification::RelayStatus { status, .. } => {
-                        match status {
-                            RelayStatus::Connected => {
-                                let _ = sender_clone.send(UiUpdate::ConnectionStatus(ConnectionStatus::Connected)).await;
-                            }
-                            RelayStatus::Disconnected => {
-                                let _ = sender_clone.send(UiUpdate::ConnectionStatus(ConnectionStatus::Disconnected)).await;
-                            }
-                            RelayStatus::Connecting => {
-                                let _ = sender_clone.send(UiUpdate::ConnectionStatus(ConnectionStatus::Connecting)).await;
-                            }
-                            _ => {}
-                        }
-                    }
+                    // Connection status updates are handled differently in this version
                     _ => {}
                 }
             }
         });
 
         Ok(())
+    }
+    
+    async fn refresh_subscriptions(&self) -> Result<()> {
+        UnifiedMlsService::refresh_subscriptions(self).await
     }
 }

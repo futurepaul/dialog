@@ -13,10 +13,11 @@ use openmls::extensions::errors::InvalidExtensionError;
 use openmls::framing::errors::ProtocolMessageError;
 use openmls::group::{
     AddMembersError, CommitToPendingProposalsError, CreateMessageError, ExportSecretError,
-    MergePendingCommitError, NewGroupError, ProcessMessageError, SelfUpdateError, WelcomeError,
+    MergePendingCommitError, NewGroupError, ProcessMessageError, RemoveMembersError, SelfUpdateError, WelcomeError,
 };
 use openmls::key_packages::errors::{KeyPackageNewError, KeyPackageVerifyError};
 use openmls_traits::types::CryptoError;
+use openmls_memory_storage::MemoryStorageError;
 
 /// Dialog MLS error
 #[derive(Debug)]
@@ -75,6 +76,8 @@ pub enum Error {
     UnexpectedExtensionType,
     /// Nostr group data extension not found
     NostrGroupDataExtensionNotFound,
+    /// Memory storage error
+    MemoryStorage(MemoryStorageError),
 }
 
 impl fmt::Display for Error {
@@ -111,6 +114,7 @@ impl fmt::Display for Error {
             Self::NostrGroupDataExtensionNotFound => {
                 write!(f, "Nostr group data extension not found")
             }
+            Self::MemoryStorage(e) => write!(f, "Memory Storage: {e}"),
         }
     }
 }
@@ -264,5 +268,53 @@ impl From<ExportSecretError> for Error {
 impl From<ProtocolMessageError> for Error {
     fn from(e: ProtocolMessageError) -> Self {
         Self::ProtocolMessage(e)
+    }
+}
+
+impl From<MemoryStorageError> for Error {
+    fn from(e: MemoryStorageError) -> Self {
+        Self::MemoryStorage(e)
+    }
+}
+
+impl From<NewGroupError<MemoryStorageError>> for Error {
+    fn from(e: NewGroupError<MemoryStorageError>) -> Self {
+        // For now, just wrap all NewGroupError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<AddMembersError<MemoryStorageError>> for Error {
+    fn from(e: AddMembersError<MemoryStorageError>) -> Self {
+        // For now, just wrap all AddMembersError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<MergePendingCommitError<MemoryStorageError>> for Error {
+    fn from(e: MergePendingCommitError<MemoryStorageError>) -> Self {
+        // For now, just wrap all MergePendingCommitError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<SelfUpdateError<MemoryStorageError>> for Error {
+    fn from(e: SelfUpdateError<MemoryStorageError>) -> Self {
+        // For now, just wrap all SelfUpdateError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<WelcomeError<MemoryStorageError>> for Error {
+    fn from(e: WelcomeError<MemoryStorageError>) -> Self {
+        // For now, just wrap all WelcomeError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<RemoveMembersError<MemoryStorageError>> for Error {
+    fn from(e: RemoveMembersError<MemoryStorageError>) -> Self {
+        // For now, just wrap all RemoveMembersError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
     }
 }

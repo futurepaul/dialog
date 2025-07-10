@@ -12,7 +12,6 @@ use ratatui::{
 };
 use std::{env, io, path::PathBuf};
 use tracing::info;
-use dialog_lib::StorageBackend;
 
 mod app;
 mod ui;
@@ -131,7 +130,7 @@ async fn main() -> Result<()> {
     } else {
         let data_dir = get_data_dir()?;
         let db_path = data_dir.join(format!("{}.db", key_arg));
-        info!("Using SQLite storage at: {:?}", db_path);
+        info!("Using persistent storage at: {:?}", db_path);
         
         // Get relay URL from config
         let config = dialog_lib::DialogConfig::new();
@@ -142,9 +141,9 @@ async fn main() -> Result<()> {
         dialog_lib::DialogLib::new_with_storage(
             keys,
             relay_url,
-            StorageBackend::Sqlite { path: db_path }
+            db_path
         ).await
-        .map_err(|e| anyhow::anyhow!("Failed to initialize MLS service with SQLite: {}", e))?
+        .map_err(|e| anyhow::anyhow!("Failed to initialize MLS service with storage: {}", e))?
     };
     
     let mut app = App::new_with_service(dialog_lib).await
@@ -200,7 +199,7 @@ async fn main() -> Result<()> {
                             app.add_message("    (Memory storage means HPKE keys are lost on restart)");
                         } else {
                             app.add_message("✅ PERSISTENT MODE: Your keys are saved and will work across restarts");
-                            app.add_message("    (SQLite storage preserves HPKE keys and forward secrecy)");
+                            app.add_message("    (Storage preserves HPKE keys and forward secrecy)");
                         }
                     }
                     Err(e) => {
