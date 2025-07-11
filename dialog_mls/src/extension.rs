@@ -312,3 +312,158 @@ impl NostrGroupDataExtension {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nostr::Keys;
+
+    fn create_test_extension() -> NostrGroupDataExtension {
+        let admin_keys = Keys::generate();
+        let relay_url = RelayUrl::parse("wss://relay.example.com").unwrap();
+        
+        NostrGroupDataExtension::new(
+            "Test Group",
+            "A test group for extension testing",
+            vec![admin_keys.public_key()],
+            vec![relay_url],
+            Some("https://example.com/image.png"),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+        )
+    }
+
+    #[test]
+    fn test_extension_creation() {
+        let ext = create_test_extension();
+        
+        assert_eq!(ext.name(), "Test Group");
+        assert_eq!(ext.description(), "A test group for extension testing");
+        assert_eq!(ext.admins.len(), 1);
+        assert_eq!(ext.relays.len(), 1);
+        assert!(ext.image_url().is_some());
+        assert!(ext.image_key().is_some());
+    }
+
+    #[test]
+    fn test_extension_with_minimal_data() {
+        let ext = NostrGroupDataExtension::new(
+            "Minimal Group",
+            "Minimal description",
+            vec![],
+            vec![],
+            None::<String>,
+            None::<Vec<u8>>,
+        );
+        
+        assert_eq!(ext.name(), "Minimal Group");
+        assert_eq!(ext.description(), "Minimal description");
+        assert_eq!(ext.admins.len(), 0);
+        assert_eq!(ext.relays.len(), 0);
+        assert!(ext.image_url().is_none());
+        assert!(ext.image_key().is_none());
+    }
+
+    #[test]
+    fn test_extension_with_multiple_admins_and_relays() {
+        let admin1 = Keys::generate().public_key();
+        let admin2 = Keys::generate().public_key();
+        let admin3 = Keys::generate().public_key();
+        
+        let relay1 = RelayUrl::parse("wss://relay1.example.com").unwrap();
+        let relay2 = RelayUrl::parse("wss://relay2.example.com").unwrap();
+        let relay3 = RelayUrl::parse("wss://relay3.example.com").unwrap();
+        
+        let ext = NostrGroupDataExtension::new(
+            "Multi-Admin Group",
+            "Group with multiple admins and relays",
+            vec![admin1, admin2, admin3],
+            vec![relay1, relay2, relay3],
+            Some("https://example.com/group.jpg"),
+            Some(vec![0xff; 32]), // 32-byte key
+        );
+        
+        assert_eq!(ext.name(), "Multi-Admin Group");
+        assert_eq!(ext.admins.len(), 3);
+        assert_eq!(ext.relays.len(), 3);
+        assert!(ext.admins.contains(&admin1));
+        assert!(ext.admins.contains(&admin2));
+        assert!(ext.admins.contains(&admin3));
+        assert_eq!(ext.image_key().as_ref().unwrap().len(), 32);
+    }
+
+    #[test]
+    fn test_extension_serialization_roundtrip() {
+        let original = create_test_extension();
+        
+        // Convert to raw extension
+        let raw = original.as_raw();
+        
+        // Verify raw extension has the expected structure
+        assert_eq!(raw.name, b"Test Group");
+        assert_eq!(raw.description, b"A test group for extension testing");
+        assert_eq!(raw.admin_pubkeys.len(), 1);
+        assert_eq!(raw.relays.len(), 1);
+        assert_eq!(raw.image_url, b"https://example.com/image.png");
+        assert_eq!(raw.image_key.len(), 16);
+        
+        // Convert back from raw
+        let restored = NostrGroupDataExtension::from_raw(raw).unwrap();
+        
+        // Verify all fields match
+        assert_eq!(restored.name(), original.name());
+        assert_eq!(restored.description(), original.description());
+        assert_eq!(restored.admins.len(), original.admins.len());
+        assert_eq!(restored.relays.len(), original.relays.len());
+        assert_eq!(restored.image_url(), original.image_url());
+        assert_eq!(restored.image_key(), original.image_key());
+    }
+
+    #[test]
+    fn test_extension_modification() {
+        let mut ext = create_test_extension();
+        let new_admin = Keys::generate().public_key();
+        let original_admin_count = ext.admins.len();
+        
+        // Test adding admin
+        ext.add_admin(new_admin);
+        assert_eq!(ext.admins.len(), original_admin_count + 1);
+        assert!(ext.admins.contains(&new_admin));
+        
+        // Test removing admin
+        ext.remove_admin(&new_admin);
+        assert_eq!(ext.admins.len(), original_admin_count);
+        assert!(!ext.admins.contains(&new_admin));
+        
+        // Test setting name and description
+        ext.set_name("New Name".to_string());
+        ext.set_description("New Description".to_string());
+        assert_eq!(ext.name(), "New Name");
+        assert_eq!(ext.description(), "New Description");
+    }
+
+    #[test]
+    fn test_extension_nostr_group_id_generation() {
+        let ext1 = create_test_extension();
+        let ext2 = create_test_extension();
+        
+        // Different extension instances should have different group IDs
+        assert_ne!(ext1.nostr_group_id, ext2.nostr_group_id);
+        
+        // Group IDs should be 32 bytes
+        assert_eq!(ext1.nostr_group_id.len(), 32);
+        assert_eq!(ext2.nostr_group_id.len(), 32);
+        
+        // Test setting group ID
+        let mut ext3 = create_test_extension();
+        let custom_id = [0xAB; 32];
+        ext3.set_nostr_group_id(custom_id);
+        assert_eq!(ext3.nostr_group_id, custom_id);
+    }
+
+    #[test]
+    fn test_extension_constants() {
+        let ext = create_test_extension();
+        assert_eq!(ext.extension_type(), NostrGroupDataExtension::EXTENSION_TYPE);
+        assert_eq!(NostrGroupDataExtension::EXTENSION_TYPE, NOSTR_GROUP_DATA_EXTENSION_TYPE);
+    }
+}

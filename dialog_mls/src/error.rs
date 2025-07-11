@@ -78,6 +78,8 @@ pub enum Error {
     NostrGroupDataExtensionNotFound,
     /// Memory storage error
     MemoryStorage(MemoryStorageError),
+    /// Unsupported message type
+    UnsupportedMessage(String),
 }
 
 impl fmt::Display for Error {
@@ -115,6 +117,7 @@ impl fmt::Display for Error {
                 write!(f, "Nostr group data extension not found")
             }
             Self::MemoryStorage(e) => write!(f, "Memory Storage: {e}"),
+            Self::UnsupportedMessage(s) => write!(f, "Unsupported Message: {s}"),
         }
     }
 }

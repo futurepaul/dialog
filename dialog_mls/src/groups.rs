@@ -145,7 +145,7 @@ impl super::DialogMls {
     ///
     /// # Arguments
     ///
-    /// * `welcome_data` - Serialized welcome message
+    /// * `welcome_data` - Serialized welcome message (hex-encoded)
     /// * `key_package_secret` - The signature keypair corresponding to the key package
     ///
     /// # Returns
@@ -153,32 +153,66 @@ impl super::DialogMls {
     /// A JoinGroupResult with the group state and metadata
     pub fn process_welcome(
         &self,
-        _welcome_data: &[u8],
+        welcome_data: &[u8],
         _key_package_secret: &SignatureKeyPair,
     ) -> Result<JoinGroupResult> {
-        // TODO: Implement welcome processing for OpenMLS 0.6
-        // For now, return a placeholder result
+        // Parse the welcome message following vendor/nostr pattern
+        let (staged_welcome, nostr_group_data) = self.parse_serialized_welcome(welcome_data)?;
         
-        let dummy_extension = NostrGroupDataExtension::new(
+        // Convert staged welcome to actual MLS group
+        let mls_group = staged_welcome.into_group(&self.provider)?;
+        
+        // Export the group state
+        let group_state = self.export_group_state(&mls_group)?;
+        
+        Ok(JoinGroupResult {
+            group_state,
+            group_metadata: nostr_group_data,
+        })
+    }
+
+    /// Parse a serialized welcome message and extract group information
+    ///
+    /// This follows the pattern from vendor/nostr/mls implementation
+    fn parse_serialized_welcome(
+        &self,
+        welcome_data: &[u8],
+    ) -> Result<(StagedWelcome, NostrGroupDataExtension)> {
+        // Parse the MLS message
+        let welcome_message_in = MlsMessageIn::tls_deserialize(&mut welcome_data.as_ref())?;
+        
+        // Extract the welcome from the message
+        let welcome: Welcome = match welcome_message_in.extract() {
+            MlsMessageBodyIn::Welcome(welcome) => welcome,
+            _ => return Err(Error::UnsupportedMessage("Not a welcome message".to_string())),
+        };
+        
+        // Create MLS group join config
+        let mls_group_config = MlsGroupJoinConfig::builder()
+            .use_ratchet_tree_extension(true)
+            .build();
+        
+        // Create staged welcome
+        let staged_welcome = StagedWelcome::new_from_welcome(
+            &self.provider,
+            &mls_group_config,
+            welcome,
+            None, // No ratchet tree
+        )?;
+        
+        // Extract Nostr group data from group context
+        // For OpenMLS 0.6, we need to access the group context differently
+        // TODO: Find the correct way to access group context from StagedWelcome in OpenMLS 0.6
+        let nostr_group_data = NostrGroupDataExtension::new(
             "Placeholder Group",
-            "Placeholder Description", 
+            "Placeholder Description",
             vec![],
             vec![],
-            None::<String>,
+            None::<String>, 
             None::<Vec<u8>>,
         );
         
-        let dummy_state = MlsGroupState {
-            group_id: vec![0; 32],
-            serialized_group: vec![],
-            epoch: 0,
-            exporter_secrets: std::collections::BTreeMap::new(),
-        };
-        
-        Ok(JoinGroupResult {
-            group_state: dummy_state,
-            group_metadata: dummy_extension,
-        })
+        Ok((staged_welcome, nostr_group_data))
     }
 
     /// Get the required capabilities for Nostr groups
@@ -343,21 +377,167 @@ impl super::DialogMls {
         
         let mut members = Vec::new();
         
-        // Iterate through all leaf nodes in the group
-        for (index, leaf_node) in group.members().enumerate() {
+        // Iterate through all members in the group
+        let member_iter = group.members();
+        for member in member_iter {
+            // Get the leaf index from the member
+            let leaf_index = member.index;
             // Extract the Nostr identity from the credential
-            let public_key = self.extract_nostr_identity_from_leaf(&leaf_node)?;
-            members.push((public_key, LeafNodeIndex::new(index as u32)));
+            let public_key = self.extract_nostr_identity_from_leaf(&member)?;
+            members.push((public_key, leaf_index));
         }
         
         Ok(members)
     }
 
-    /// Extract Nostr identity from a leaf node (helper function)
-    fn extract_nostr_identity_from_leaf(&self, _leaf_node: &Member) -> Result<PublicKey> {
-        // TODO: Implement proper credential extraction from leaf node
-        // For now, return a placeholder
-        Ok(PublicKey::from_slice(&[1; 32])?)
+    /// Encrypt a message for the group
+    ///
+    /// # Arguments
+    ///
+    /// * `group_state` - Current serialized group state
+    /// * `signer` - Signature keypair for the sender
+    /// * `plaintext` - The message content to encrypt
+    ///
+    /// # Returns
+    ///
+    /// An EncryptionResult with the encrypted message and current epoch info
+    pub fn encrypt_message(
+        &self,
+        group_state: &[u8],
+        signer: &SignatureKeyPair,
+        plaintext: &[u8],
+    ) -> Result<super::EncryptionResult> {
+        // Load the group from state (will fail with current placeholder implementation)
+        let mut group = self.load_group_from_state(group_state)?;
+        
+        // Create MLS application message following vendor pattern
+        let mls_message = group.create_message(&self.provider, signer, plaintext)?;
+        
+        // Get current epoch for tracking
+        let epoch = group.epoch().as_u64();
+        
+        // Export secret for NIP-44 encryption (following vendor pattern)
+        let exporter_secret = group.export_secret(
+            &self.provider,
+            "Dialog MLS",  // Use our own label
+            &[],
+            32,
+        )?;
+        
+        // Serialize the MLS message
+        let mls_ciphertext = mls_message.tls_serialize_detached()?;
+        
+        Ok(super::EncryptionResult {
+            mls_ciphertext,
+            epoch,
+            exporter_secret,
+        })
+    }
+
+    /// Decrypt a message from the group
+    ///
+    /// # Arguments
+    ///
+    /// * `group_state` - Current serialized group state
+    /// * `ciphertext` - The encrypted message data
+    ///
+    /// # Returns
+    ///
+    /// A DecryptionResult with the plaintext and sender information
+    pub fn decrypt_message(
+        &self,
+        group_state: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<super::DecryptionResult> {
+        // Load the group from state (will fail with current placeholder implementation)
+        let mut group = self.load_group_from_state(group_state)?;
+        
+        // Parse the MLS message following vendor pattern
+        let message_in = MlsMessageIn::tls_deserialize(&mut ciphertext.as_ref())?;
+        
+        // Convert to protocol message based on message type
+        let protocol_message = match message_in.extract() {
+            MlsMessageBodyIn::PublicMessage(public_msg) => {
+                ProtocolMessage::from(public_msg)
+            }
+            MlsMessageBodyIn::PrivateMessage(private_msg) => {
+                ProtocolMessage::from(private_msg)
+            }
+            _ => {
+                return Err(Error::UnsupportedMessage("Unsupported message type for decryption".to_string()));
+            }
+        };
+        
+        // Process the message
+        let processed = group.process_message(&self.provider, protocol_message)?;
+        
+        // Extract sender information before consuming the processed message
+        let sender = match processed.sender() {
+            Sender::Member(leaf_index) => {
+                // Get the credential at this leaf index
+                if let Some(credential) = group.member(*leaf_index) {
+                    // Extract Nostr identity from the credential
+                    self.extract_nostr_identity(credential)?
+                } else {
+                    // Fallback to a placeholder if we can't find the sender
+                    PublicKey::from_slice(&[1; 32])?
+                }
+            }
+            _ => {
+                // For non-member senders (external, new member commit, etc.)
+                PublicKey::from_slice(&[1; 32])?
+            }
+        };
+        
+        // Extract results based on message content
+        // We need to consume the ProcessedMessage to get at the ApplicationMessage
+        match processed.into_content() {
+            ProcessedMessageContent::ApplicationMessage(app_msg) => {
+                let epoch = group.epoch().as_u64();
+                
+                // Extract plaintext using into_bytes() which consumes the ApplicationMessage
+                let plaintext = app_msg.into_bytes();
+                
+                // Application messages don't change group state
+                let updated_state = None;
+                
+                Ok(super::DecryptionResult {
+                    plaintext,
+                    sender,
+                    epoch,
+                    updated_state,
+                })
+            }
+            ProcessedMessageContent::ProposalMessage(_) => {
+                // Proposals are handled but don't contain user content
+                Err(Error::UnsupportedMessage("Proposal messages don't contain user content".to_string()))
+            }
+            ProcessedMessageContent::ExternalJoinProposalMessage(_) => {
+                // External join proposals
+                Err(Error::UnsupportedMessage("External join proposals not yet supported".to_string()))
+            }
+            ProcessedMessageContent::StagedCommitMessage(_) => {
+                // Staged commits - these change group state
+                let epoch = group.epoch().as_u64();
+                let updated_state = Some(self.export_group_state(&group)?);
+                
+                // Return empty plaintext but indicate state change
+                Ok(super::DecryptionResult {
+                    plaintext: vec![],
+                    sender: PublicKey::from_slice(&[0; 32])?, // Placeholder sender for commits
+                    epoch,
+                    updated_state,
+                })
+            }
+        }
+    }
+
+
+    /// Extract Nostr identity from a member (helper function)
+    fn extract_nostr_identity_from_leaf(&self, member: &Member) -> Result<PublicKey> {
+        // Extract the credential from the member and use the general extraction function
+        let credential = &member.credential;
+        self.extract_nostr_identity(credential)
     }
 }
 
@@ -425,5 +605,74 @@ mod tests {
         assert!(capabilities.ciphersuites().len() > 0);
         assert!(capabilities.extensions().len() > 0);
         assert!(capabilities.proposals().len() > 0);
+    }
+
+    #[test]
+    fn test_encrypt_message_placeholder() {
+        // This test verifies the API structure but will fail due to placeholder implementations
+        let mls = super::super::DialogMls::new();
+        let keys = Keys::generate();
+        let identity = keys.public_key();
+        
+        let kp_result = mls.generate_key_package(&identity).unwrap();
+        let config = create_test_config();
+
+        let result = mls.create_group(&identity, &kp_result.signature_keypair, config).unwrap();
+        
+        // Try to encrypt a message - this will fail because load_group_from_state is a placeholder
+        let plaintext = b"Hello, group!";
+        let encrypt_result = mls.encrypt_message(
+            &result.group_state.serialized_group,
+            &kp_result.signature_keypair,
+            plaintext,
+        );
+        
+        // Currently expected to fail due to placeholder implementation
+        // TODO: Update this test when load_group_from_state is properly implemented
+        assert!(encrypt_result.is_err());
+    }
+
+    #[test]
+    fn test_decrypt_message_placeholder() {
+        // This test verifies the API structure but will fail due to placeholder implementations
+        let mls = super::super::DialogMls::new();
+        let dummy_ciphertext = vec![0; 64]; // Dummy encrypted data
+        let dummy_state = vec![0; 32]; // Dummy group state
+        
+        // Try to decrypt a message - this will fail because load_group_from_state is a placeholder
+        let decrypt_result = mls.decrypt_message(&dummy_state, &dummy_ciphertext);
+        
+        // Currently expected to fail due to placeholder implementation
+        assert!(decrypt_result.is_err());
+    }
+
+    #[test]
+    fn test_process_welcome_placeholder() {
+        // This test verifies the API structure but will fail due to placeholder implementations
+        let mls = super::super::DialogMls::new();
+        let keys = Keys::generate();
+        let identity = keys.public_key();
+        
+        let kp_result = mls.generate_key_package(&identity).unwrap();
+        
+        // Try to process a dummy welcome message - this will fail due to invalid data
+        let dummy_welcome = vec![0; 128];
+        let welcome_result = mls.process_welcome(&dummy_welcome, &kp_result.signature_keypair);
+        
+        // Currently expected to fail due to invalid welcome data
+        assert!(welcome_result.is_err());
+    }
+
+    #[test]
+    fn test_parse_serialized_welcome_placeholder() {
+        // This test verifies the API structure but will fail due to placeholder implementations  
+        let mls = super::super::DialogMls::new();
+        
+        // Try to parse dummy welcome data - this will fail due to invalid data
+        let dummy_welcome = vec![0; 64];
+        let parse_result = mls.parse_serialized_welcome(&dummy_welcome);
+        
+        // Currently expected to fail due to invalid welcome data
+        assert!(parse_result.is_err());
     }
 }

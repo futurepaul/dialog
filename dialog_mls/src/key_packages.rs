@@ -93,7 +93,7 @@ impl super::DialogMls {
     /// # Returns
     ///
     /// The Nostr public key if successfully extracted
-    pub fn extract_nostr_identity(&self, _key_package: &KeyPackage) -> Result<PublicKey> {
+    pub fn extract_nostr_identity_from_key_package(&self, _key_package: &KeyPackage) -> Result<PublicKey> {
         // TODO: Implement proper credential identity extraction for OpenMLS 0.6
         // For now, return a placeholder - this needs to be fixed when we have proper API access
         
@@ -148,7 +148,7 @@ impl super::DialogMls {
         }
 
         // Try to extract Nostr identity to ensure it's valid
-        self.extract_nostr_identity(key_package)?;
+        self.extract_nostr_identity_from_key_package(key_package)?;
 
         Ok(())
     }
@@ -220,7 +220,7 @@ mod tests {
 
         // Extract the identity
         let extracted_identity = mls
-            .extract_nostr_identity(&result.key_package)
+            .extract_nostr_identity_from_key_package(&result.key_package)
             .unwrap();
 
         // TODO: This test currently uses a placeholder implementation
