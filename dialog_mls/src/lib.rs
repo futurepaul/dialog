@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use nostr::{PublicKey, UnsignedEvent, FromBech32};
+use nostr::{PublicKey, UnsignedEvent};
 use openmls::prelude::*;
 use openmls_traits::types::Ciphersuite;
 
@@ -145,9 +145,7 @@ impl DialogMls {
 
     /// Load an MlsGroup from serialized state
     pub fn load_group_from_state(&self, group_state: &[u8]) -> Result<MlsGroup> {
-        // For now, we'll implement a placeholder that returns an error
-        // TODO: Implement proper group state deserialization
-        // This requires careful handling of OpenMLS storage components
+        // Load the group from storage using the serialized group ID
         self.deserialize_group_from_storage(group_state)
     }
 

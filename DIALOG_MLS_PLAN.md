@@ -579,8 +579,9 @@ Total: ~5 weeks for full implementation with comprehensive testing
    - Need proper OpenMLS 0.6 group context updates
 
 3. **Storage Provider**
-   - Currently using volatile MemoryStorage
-   - Need persistent storage implementation for production
+   - Currently using volatile MemoryStorage for development
+   - Will integrate with dialog_lib's LMDB-based UnifiedEventStore for production
+   - No need to implement a separate persistent storage provider
 
 4. **Testing**
    - Integration tests need updating for real implementations
@@ -590,8 +591,8 @@ Total: ~5 weeks for full implementation with comprehensive testing
 ### 📋 Next Steps
 
 1. **Immediate Priorities**
-   - Fix welcome message processing to extract group metadata properly
-   - Implement persistent storage provider (file or database-backed)
+   - ✅ Fix welcome message processing to extract group metadata properly
+   - Integrate dialog_mls with dialog_lib's LMDB-based UnifiedEventStore
    - Update integration tests to work with new implementations
    - Add proper group metadata update functionality
 
@@ -609,3 +610,15 @@ Total: ~5 weeks for full implementation with comprehensive testing
    - API documentation for all public methods
    - Usage examples for common scenarios
    - Architecture decision records
+
+### 🗄️ Storage Integration Strategy
+
+The plan is to leverage dialog_lib's existing LMDB-based UnifiedEventStore rather than implementing a separate persistent storage provider:
+
+1. **Current State**: dialog_mls uses MemoryStorage which is volatile but sufficient for development
+2. **Production Integration**: Will integrate with UnifiedEventStore's LMDB backend
+3. **Benefits**:
+   - Single source of truth for all Dialog data
+   - Consistent storage patterns across the application
+   - No need to maintain multiple storage implementations
+   - Leverages existing event-sourced architecture

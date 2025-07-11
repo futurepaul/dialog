@@ -8,7 +8,7 @@ use tls_codec::{Deserialize, Serialize};
 use crate::{
     constants::{REQUIRED_EXTENSIONS, NOSTR_GROUP_DATA_EXTENSION_TYPE},
     extension::NostrGroupDataExtension,
-    Error, GroupCreationResult, MlsGroupState, Result, UpdateGroupResult, JoinGroupResult,
+    Error, GroupCreationResult, Result, UpdateGroupResult, JoinGroupResult,
 };
 
 /// Group operations implementation
@@ -157,10 +157,7 @@ impl super::DialogMls {
         _key_package_secret: &SignatureKeyPair,
     ) -> Result<JoinGroupResult> {
         // Parse the welcome message following vendor/nostr pattern
-        let (staged_welcome, nostr_group_data) = self.parse_serialized_welcome(welcome_data)?;
-        
-        // Convert staged welcome to actual MLS group
-        let mls_group = staged_welcome.into_group(&self.provider)?;
+        let (mls_group, nostr_group_data) = self.parse_serialized_welcome(welcome_data)?;
         
         // Export the group state
         let group_state = self.export_group_state(&mls_group)?;
@@ -177,7 +174,7 @@ impl super::DialogMls {
     fn parse_serialized_welcome(
         &self,
         welcome_data: &[u8],
-    ) -> Result<(StagedWelcome, NostrGroupDataExtension)> {
+    ) -> Result<(MlsGroup, NostrGroupDataExtension)> {
         // Parse the MLS message
         let welcome_message_in = MlsMessageIn::tls_deserialize(&mut welcome_data.as_ref())?;
         
@@ -201,18 +198,14 @@ impl super::DialogMls {
         )?;
         
         // Extract Nostr group data from group context
-        // For OpenMLS 0.6, we need to access the group context differently
-        // TODO: Find the correct way to access group context from StagedWelcome in OpenMLS 0.6
-        let nostr_group_data = NostrGroupDataExtension::new(
-            "Placeholder Group",
-            "Placeholder Description",
-            vec![],
-            vec![],
-            None::<String>, 
-            None::<Vec<u8>>,
-        );
+        // In OpenMLS 0.6, we need to convert the StagedWelcome to an MlsGroup first
+        // to access the group extensions
+        let mls_group = staged_welcome.into_group(&self.provider)?;
         
-        Ok((staged_welcome, nostr_group_data))
+        // Now we can extract the Nostr group data from the MlsGroup
+        let nostr_group_data = NostrGroupDataExtension::from_group(&mls_group)?;
+        
+        Ok((mls_group, nostr_group_data))
     }
 
     /// Get the required capabilities for Nostr groups
@@ -543,7 +536,6 @@ impl super::DialogMls {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use nostr::Keys;
 
     fn create_test_config() -> super::super::NostrGroupConfigData {
@@ -608,8 +600,8 @@ mod tests {
     }
 
     #[test]
-    fn test_encrypt_message_placeholder() {
-        // This test verifies the API structure but will fail due to placeholder implementations
+    fn test_encrypt_message() {
+        // This test verifies the encrypt_message API
         let mls = super::super::DialogMls::new();
         let keys = Keys::generate();
         let identity = keys.public_key();
@@ -619,7 +611,7 @@ mod tests {
 
         let result = mls.create_group(&identity, &kp_result.signature_keypair, config).unwrap();
         
-        // Try to encrypt a message - this will fail because load_group_from_state is a placeholder
+        // Try to encrypt a message
         let plaintext = b"Hello, group!";
         let encrypt_result = mls.encrypt_message(
             &result.group_state.serialized_group,
@@ -627,28 +619,36 @@ mod tests {
             plaintext,
         );
         
-        // Currently expected to fail due to placeholder implementation
-        // TODO: Update this test when load_group_from_state is properly implemented
-        assert!(encrypt_result.is_err());
+        // With MemoryStorage, this should succeed during the test run
+        match encrypt_result {
+            Ok(encryption) => {
+                assert!(!encryption.mls_ciphertext.is_empty());
+                assert_eq!(encryption.epoch, 0); // First epoch
+                assert_eq!(encryption.exporter_secret.len(), 32);
+            }
+            Err(e) => {
+                panic!("Encryption failed unexpectedly: {:?}", e);
+            }
+        }
     }
 
     #[test]
-    fn test_decrypt_message_placeholder() {
-        // This test verifies the API structure but will fail due to placeholder implementations
+    fn test_decrypt_message_with_invalid_data() {
+        // This test verifies error handling when decrypting with invalid data
         let mls = super::super::DialogMls::new();
-        let dummy_ciphertext = vec![0; 64]; // Dummy encrypted data
-        let dummy_state = vec![0; 32]; // Dummy group state
+        let dummy_ciphertext = vec![0; 64]; // Invalid encrypted data
+        let dummy_state = vec![0; 32]; // Invalid group ID
         
-        // Try to decrypt a message - this will fail because load_group_from_state is a placeholder
+        // Try to decrypt a message - this will fail because the group doesn't exist in storage
         let decrypt_result = mls.decrypt_message(&dummy_state, &dummy_ciphertext);
         
-        // Currently expected to fail due to placeholder implementation
+        // Expected to fail because the group doesn't exist in MemoryStorage
         assert!(decrypt_result.is_err());
     }
 
     #[test]
-    fn test_process_welcome_placeholder() {
-        // This test verifies the API structure but will fail due to placeholder implementations
+    fn test_process_welcome_with_invalid_data() {
+        // This test verifies error handling when processing invalid welcome data
         let mls = super::super::DialogMls::new();
         let keys = Keys::generate();
         let identity = keys.public_key();
@@ -659,20 +659,20 @@ mod tests {
         let dummy_welcome = vec![0; 128];
         let welcome_result = mls.process_welcome(&dummy_welcome, &kp_result.signature_keypair);
         
-        // Currently expected to fail due to invalid welcome data
+        // Expected to fail due to invalid welcome data (not a valid MLS message)
         assert!(welcome_result.is_err());
     }
 
     #[test]
-    fn test_parse_serialized_welcome_placeholder() {
-        // This test verifies the API structure but will fail due to placeholder implementations  
+    fn test_parse_serialized_welcome_with_invalid_data() {
+        // This test verifies error handling when parsing invalid welcome data
         let mls = super::super::DialogMls::new();
         
         // Try to parse dummy welcome data - this will fail due to invalid data
         let dummy_welcome = vec![0; 64];
         let parse_result = mls.parse_serialized_welcome(&dummy_welcome);
         
-        // Currently expected to fail due to invalid welcome data
+        // Expected to fail due to invalid welcome data (not a valid MLS message)
         assert!(parse_result.is_err());
     }
 }
