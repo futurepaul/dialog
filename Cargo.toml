@@ -14,9 +14,8 @@ repository = "https://github.com/yourusername/denoise"
 [workspace.dependencies]
 # Common dependencies used across the workspace
 nostr = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79", features = [ "std" ] }
-nostr-mls = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79" }
-nostr-mls-sqlite-storage = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79" }
-nostr-mls-memory-storage = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79" }
+# MLS implementation - using our own dialog_mls
+dialog_mls = { path = "dialog_mls" }
 nostr-sdk = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79", features = [
     "lmdb",
     "nip04",
@@ -24,7 +23,6 @@ nostr-sdk = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="
     "nip47",
     "nip59",
 ] }
-nostr-mls-storage = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79" }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 tempfile = "3.20.0"

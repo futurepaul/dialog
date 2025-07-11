@@ -1,4 +1,5 @@
-use nostr_mls::prelude::*;
+use nostr::PublicKey;
+use crate::GroupId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq)]

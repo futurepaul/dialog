@@ -12,13 +12,10 @@ chrono = "0.4.41"
 heed = "0.20"
 hex = "0.4.3"
 nostr.workspace = true
-nostr-mls.workspace = true
-nostr-mls-memory-storage.workspace = true
-nostr-mls-storage.workspace = true
+dialog_mls.workspace = true
 nostr-sdk.workspace = true
-openmls = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f" }
 openmls_basic_credential = "0.3.0"
-openmls_rust_crypto = "0.3.0"
+openmls = "0.6"
 rand = "0.9.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

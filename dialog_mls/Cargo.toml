@@ -21,6 +21,3 @@ thiserror = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true }
 tempfile = { workspace = true }
-# For interop testing
-nostr-mls = { workspace = true }
-nostr-mls-memory-storage = { workspace = true }

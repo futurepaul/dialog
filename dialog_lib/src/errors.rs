@@ -27,10 +27,10 @@ pub enum DialogError {
     Storage(String),
     
     #[error("General error: {0}")]
-    General(#[from] Box<dyn std::error::Error + Send + Sync>),
+    General(String),
     
-    #[error("Nostr MLS error: {0}")]
-    NostrMls(#[from] nostr_mls::Error),
+    #[error("Group not found")]
+    GroupNotFound,
     
     #[error("Nostr SDK error: {0}")]
     NostrSdk(#[from] nostr_sdk::client::Error),

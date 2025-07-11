@@ -1,259 +1,231 @@
-# Dialog MLS Integration Plan
+# Dialog MLS Integration Analysis & Migration Plan
 
-## Architecture Overview
+## Current Architecture Overview
 
-dialog_mls is a **stateless utility library** that provides MLS cryptographic operations. It performs MLS functions but doesn't manage state - that's dialog_lib's responsibility.
+### dialog_lib MLS Components
 
-dialog_lib is the **stateful application layer** that:
-- Stores all state in LMDB (single source of truth)
-- Uses custom Nostr events for internal metadata storage
-- Avoids in-memory caches or hidden state
-- Orchestrates MLS operations through dialog_mls
+The current MLS implementation in dialog_lib consists of several key components:
 
-## Core Principles
+1. **mls_processor/** - Core MLS processing logic
+   - `mod.rs` - Main processor entry point with `MlsProcessor` and `MlsGroupManager`
+   - `operations.rs` - Stateless MLS operations (process_welcome, decrypt_message, create_group, etc.)
+   - `pipeline.rs` - Event processing pipeline with dependency resolution
+   - `dependency_resolver.rs` - Sorts events by processing order and identifies missing dependencies
 
-1. **LMDB as Single Source of Truth**
-   - All group state, keys, messages stored in LMDB
-   - No in-memory caches that could get out of sync
-   - Crash-resistant and consistent
+2. **unified_store.rs** - Event storage with MLS state caching
+   - Stores Nostr events and MLS-specific state
+   - Caches group states, decrypted messages, and processing checkpoints
+   - Uses LMDB backend for persistence
 
-2. **Event-Sourced MLS State**
-   - Use custom Nostr event kinds for MLS metadata
-   - Store but don't publish these internal events
-   - Enables replay, debugging, and audit trails
+3. **unified_service.rs** - High-level service implementation
+   - Implements the `MlsService` trait
+   - Manages connections, groups, and message processing
+   - Handles real-time event subscriptions
 
-3. **Stateless MLS Operations**
-   - dialog_mls performs operations given inputs
-   - Returns results and state updates
-   - dialog_lib persists the results
+### Key Observations
 
-## Custom Event Kinds for MLS
+1. **Event-Sourced Architecture**: The system processes Nostr events containing MLS data rather than using MLS directly. This is evident in:
+   - Events of types: `Kind::MlsKeyPackage`, `Kind::MlsWelcome`, `Kind::MlsGroupMessage`, `Kind::GiftWrap`
+   - State is derived from processing these events in order
 
-### Internal Event Kinds (10000+ range, never published)
+2. **Simulated MLS Operations**: The current `operations.rs` contains placeholder implementations:
+   - `process_welcome()` extracts data from Nostr event tags rather than actual MLS Welcome messages
+   - `decrypt_message()` simulates double encryption (NIP-44 + MLS) but doesn't perform actual MLS decryption
+   - `create_group()` generates placeholder welcome messages
 
-```rust
-// MLS Group State Events
-const KIND_MLS_GROUP_STATE: Kind = Kind::Custom(10100);      // Stores serialized group ID
-const KIND_MLS_KEY_PACKAGE: Kind = Kind::Custom(10101);      // Stores user's key packages
-const KIND_MLS_WELCOME: Kind = Kind::Custom(10102);          // Stores welcome messages
-const KIND_MLS_GROUP_INFO: Kind = Kind::Custom(10103);       // Stores group metadata
-const KIND_MLS_EPOCH_SECRETS: Kind = Kind::Custom(10104);    // Stores exporter secrets by epoch
+3. **State Management**: 
+   - MLS group state is stored as `MlsGroupState` with fields like group_id, epoch, members, exporter_secrets
+   - State is cached in the unified store and retrieved when processing events
 
-// MLS Message Events  
-const KIND_MLS_APPLICATION_MSG: Kind = Kind::Custom(10200);  // Encrypted messages
-const KIND_MLS_COMMIT: Kind = Kind::Custom(10201);           // Group commits
-const KIND_MLS_PROPOSAL: Kind = Kind::Custom(10202);         // Group proposals
-```
+4. **Missing Vendored nostr-mls**: Comments throughout indicate the intention to use vendored nostr-mls for actual cryptographic operations
 
-### Event Storage Patterns
+## dialog_mls Architecture
 
-```rust
-// Example: Storing MLS Group State
-{
-  "kind": 10100,
-  "pubkey": "<user_pubkey>",
-  "created_at": 1234567890,
-  "tags": [
-    ["d", "<group_id>"],                    // d-tag for replaceable events
-    ["mls_epoch", "42"],                    // Current epoch
-    ["mls_group_type", "dialog"]            // Group type identifier
-  ],
-  "content": "<base64_serialized_group_id>", // Just the group ID, not full state
-  "id": "...",
-  "sig": "..."
-}
+The new dialog_mls crate provides:
 
-// Example: Storing Key Package
-{
-  "kind": 10101,
-  "pubkey": "<user_pubkey>",
-  "created_at": 1234567890,
-  "tags": [
-    ["d", "<key_package_hash>"],            // Unique identifier
-    ["expiry", "1234567890"],               // When it expires
-    ["credential_type", "basic"]
-  ],
-  "content": "<base64_key_package>",
-  "id": "...",
-  "sig": "..."
-}
-```
+1. **Stateless Design**: No storage trait constraints, explicit state management
+2. **Proper MLS Operations**: Uses OpenMLS 0.6 for actual cryptographic operations
+3. **Key Components**:
+   - `DialogMls` - Main struct without storage parameters
+   - `MlsGroupState` - Explicit state that callers manage
+   - `DialogMlsProvider` - Custom crypto provider with memory storage
+   - Result types that include both operation results and state updates
 
-## Integration Architecture
+## Migration Strategy
 
-### 1. UnifiedEventStore Extensions
+### Phase 1: Replace Simulated Operations with Real MLS
 
-Add MLS-specific storage operations to UnifiedEventStore:
+**Goal**: Replace placeholder implementations in `operations.rs` with actual MLS operations using dialog_mls.
 
-```rust
-impl UnifiedEventStore {
-    // MLS Group Management
-    pub async fn store_mls_group(&self, group_id: &[u8], epoch: u64) -> Result<()>;
-    pub async fn load_mls_group(&self, group_id: &[u8]) -> Result<Option<MlsGroupState>>;
-    pub async fn list_mls_groups(&self) -> Result<Vec<GroupId>>;
-    
-    // Key Package Management
-    pub async fn store_key_package(&self, kp: &[u8], expiry: Timestamp) -> Result<()>;
-    pub async fn get_valid_key_package(&self) -> Result<Option<Vec<u8>>>;
-    pub async fn cleanup_expired_key_packages(&self) -> Result<usize>;
-    
-    // Welcome Message Queue
-    pub async fn store_pending_welcome(&self, welcome: &[u8], from: PublicKey) -> Result<()>;
-    pub async fn get_pending_welcomes(&self) -> Result<Vec<(PublicKey, Vec<u8>)>>;
-    
-    // Epoch Secrets (for NIP-44 encryption)
-    pub async fn store_epoch_secret(&self, group_id: &[u8], epoch: u64, secret: &[u8]) -> Result<()>;
-    pub async fn get_epoch_secret(&self, group_id: &[u8], epoch: u64) -> Result<Option<Vec<u8>>>;
-}
-```
+**Steps**:
 
-### 2. MLS Service Layer
+1. **Add dialog_mls dependency** to dialog_lib
+   ```toml
+   [dependencies]
+   dialog_mls = { path = "../dialog_mls" }
+   ```
 
-Create a new MLS service that bridges dialog_mls and UnifiedEventStore:
+2. **Update `operations.rs`** to use dialog_mls:
+   - Replace `process_welcome()` to actually deserialize and process MLS Welcome messages
+   - Update `decrypt_message()` to perform real MLS decryption
+   - Fix `create_group()` to generate proper MLS Welcome messages
+   - Update `encrypt_message()` to use real MLS encryption
 
-```rust
-pub struct MlsService {
-    mls: DialogMls,
-    store: Arc<UnifiedEventStore>,
-}
+3. **Key Changes**:
+   ```rust
+   // In operations.rs
+   use dialog_mls::{DialogMls, MlsGroupState as DmGroupState, JoinGroupResult};
 
-impl MlsService {
-    /// Create a new MLS group
-    pub async fn create_group(&self, config: NostrGroupConfigData) -> Result<GroupId> {
-        // 1. Generate creator's key package if needed
-        let creator_kp = self.ensure_key_package().await?;
-        
-        // 2. Call dialog_mls to create group
-        let result = self.mls.create_group(&creator_identity, &creator_kp, config)?;
-        
-        // 3. Store in LMDB via custom events
-        self.store.store_mls_group(&result.group_state.group_id, result.group_state.epoch).await?;
-        self.store.store_event(result.group_info_event).await?;
-        
-        // 4. Store epoch secrets
-        for (epoch, secret) in result.group_state.exporter_secrets {
-            self.store.store_epoch_secret(&result.group_state.group_id, epoch, &secret).await?;
-        }
-        
-        Ok(result.group_state.group_id)
-    }
-    
-    /// Send a message to a group
-    pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        // 1. Load group state from LMDB
-        let group_state = self.store.load_mls_group(group_id).await?
-            .ok_or(Error::GroupNotFound)?;
-        
-        // 2. Encrypt message
-        let result = self.mls.encrypt_message(
-            &group_state.serialized_group,
-            &self.get_signing_key().await?,
-            content.as_bytes()
-        )?;
-        
-        // 3. Create NIP-17 private message event
-        let encrypted_event = self.create_nip17_event(
-            &result.mls_ciphertext,
-            group_id,
-            result.epoch
-        ).await?;
-        
-        // 4. Store locally and publish
-        let event_id = self.store.store_and_broadcast_event(encrypted_event).await?;
-        
-        Ok(event_id)
-    }
-}
-```
+   pub struct MlsOperations {
+       mls: DialogMls,
+   }
 
-### 3. Storage Schema
+   impl MlsOperations {
+       pub fn new() -> Self {
+           Self {
+               mls: DialogMls::new(),
+           }
+       }
 
-LMDB databases for MLS data:
+       pub fn process_welcome(
+           welcome_event: &Event,
+           recipient_keys: &Keys,
+       ) -> Result<ProcessedWelcome, String> {
+           // Extract serialized welcome from event content
+           let welcome_bytes = hex::decode(&welcome_event.content)?;
+           
+           // Use dialog_mls to process the welcome
+           let key_package = // ... load recipient's key package
+           let join_result = self.mls.join_group_from_welcome(
+               &welcome_bytes,
+               key_package,
+           )?;
+           
+           // Convert dialog_mls result to ProcessedWelcome
+           ProcessedWelcome {
+               group_id: join_result.group_state.group_id,
+               epoch: join_result.group_state.epoch,
+               members: // ... extract from group metadata
+               // ...
+           }
+       }
+   }
+   ```
 
-```rust
-// In UnifiedEventStore initialization
-const MLS_GROUPS_DB: &str = "mls_groups";           // group_id -> MlsGroupState
-const MLS_KEY_PACKAGES_DB: &str = "mls_key_packages"; // pubkey -> Vec<KeyPackage>
-const MLS_WELCOMES_DB: &str = "mls_welcomes";       // welcome_id -> (PublicKey, Welcome)
-const MLS_EPOCH_SECRETS_DB: &str = "mls_epoch_secrets"; // (group_id, epoch) -> secret
-```
+### Phase 2: Update State Management
 
-### 4. Message Flow Examples
+**Goal**: Align state management between dialog_lib and dialog_mls.
 
-#### Creating a Group
-```
-User Request → MlsService
-    ↓
-dialog_mls.create_group() → GroupCreationResult
-    ↓
-Store in LMDB:
-- KIND_MLS_GROUP_STATE event
-- KIND_MLS_GROUP_INFO event  
-- Epoch secrets in MLS_EPOCH_SECRETS_DB
-    ↓
-Publish KIND_MLS_GROUP_INFO to relays
-```
+**Steps**:
 
-#### Processing Incoming Messages
-```
-Relay Event → UnifiedEventStore
-    ↓
-Identify as MLS message (KIND_PRIVATE_MESSAGE)
-    ↓
-Load group state from LMDB
-    ↓
-dialog_mls.decrypt_message() → DecryptionResult
-    ↓
-If state changed: update KIND_MLS_GROUP_STATE
-    ↓
-Store decrypted content for UI
-```
+1. **Create State Conversion Layer**:
+   - Map between `dialog_lib::MlsGroupState` and `dialog_mls::MlsGroupState`
+   - Handle serialization/deserialization of MLS groups
 
-## Implementation Steps
+2. **Update `unified_store.rs`**:
+   - Store serialized MLS group data from dialog_mls
+   - Add methods to load/save dialog_mls group states
 
-### Phase 1: Storage Layer (Week 1)
-1. Add MLS databases to LMDB schema
-2. Define custom event kinds and structures
-3. Implement storage/retrieval methods in UnifiedEventStore
-4. Add migration for existing data if needed
+3. **Update `pipeline.rs`**:
+   - Maintain dialog_mls instance for cryptographic operations
+   - Convert between state representations when loading/saving
 
-### Phase 2: MLS Service (Week 1-2)
-1. Create MlsService struct
-2. Implement key package lifecycle management
-3. Implement group creation flow
-4. Implement message encryption/decryption flow
+### Phase 3: Integrate Key Package Management
 
-### Phase 3: Integration (Week 2)
-1. Wire MlsService into UnifiedService
-2. Update message handlers for MLS messages
-3. Add MLS group management to contact/conversation flows
-4. Handle welcome message processing
+**Goal**: Use dialog_mls for key package generation and management.
 
-### Phase 4: Testing (Week 3)
-1. Integration tests with real LMDB
-2. Multi-user scenarios
-3. Crash recovery tests
-4. Performance benchmarks
+**Steps**:
 
-## Benefits of This Architecture
+1. **Update `MlsGroupManager::publish_key_packages()`**:
+   - Use `dialog_mls::generate_key_package()` instead of placeholder
+   - Properly serialize key packages for Nostr events
 
-1. **Single Source of Truth**: LMDB stores everything, no state synchronization issues
-2. **Crash Resistant**: Can resume from any point by reading LMDB
-3. **Debuggable**: All MLS operations create events that can be inspected
-4. **Replayable**: Can rebuild state by replaying events
-5. **Extensible**: Easy to add new MLS metadata without schema changes
-6. **Offline-First**: Everything works locally, sync when online
+2. **Add Key Package Storage**:
+   - Store generated key packages in unified_store
+   - Track which key packages have been used
 
-## Security Considerations
+### Phase 4: Complete Integration
 
-1. **Key Storage**: Key packages and secrets only in LMDB, never in memory longer than needed
-2. **Event Privacy**: Internal MLS events (10000+ kinds) never published to relays
-3. **Epoch Secret Rotation**: Old epoch secrets cleaned up after reasonable delay
-4. **Access Control**: LMDB permissions restrict access to MLS databases
+**Goal**: Full integration with proper error handling and testing.
 
-## Future Enhancements
+**Steps**:
 
-1. **Backup/Restore**: Export/import MLS state for account recovery
-2. **Multi-Device**: Sync MLS state between user's devices
-3. **Admin Tools**: CLI commands to inspect/repair MLS state
-4. **Analytics**: Track MLS operations for debugging without compromising privacy
+1. **Error Handling**:
+   - Map dialog_mls errors to dialog_lib errors
+   - Add proper error context for debugging
+
+2. **Testing**:
+   - Update existing tests to work with real MLS operations
+   - Add integration tests for full message flow
+
+3. **Performance Optimization**:
+   - Consider caching loaded MLS groups
+   - Optimize state serialization/deserialization
+
+## Implementation Considerations
+
+### Storage Challenge
+
+dialog_mls uses `MemoryStorage` which doesn't persist across restarts. Solutions:
+
+1. **Serialize Full State**: Store complete serialized MLS group state in unified_store
+2. **Custom Storage Provider**: Implement a storage provider that uses unified_store
+3. **Hybrid Approach**: Use memory storage but persist critical state elements
+
+### Backwards Compatibility
+
+- Existing placeholder events won't be compatible with real MLS
+- Need migration path or version detection
+- Consider supporting both old and new formats temporarily
+
+### Security Considerations
+
+- Proper key management for stored MLS state
+- Secure deletion of old key packages
+- Protection of exporter secrets
+
+## Next Steps
+
+1. **Proof of Concept**: Start with Phase 1, replacing one operation (e.g., `generate_key_package`)
+2. **Incremental Migration**: Move operation by operation to reduce risk
+3. **Testing Infrastructure**: Set up integration tests early
+4. **Documentation**: Update inline documentation as we migrate
+
+## Technical Debt to Address
+
+1. **Remove Placeholders**: All simulated operations in operations.rs
+2. **Proper Event Serialization**: Define clear formats for MLS data in Nostr events
+3. **State Persistence**: Solve the MemoryStorage limitation
+4. **Error Types**: Unify error handling across crates
+
+## Benefits After Migration
+
+1. **Real Security**: Actual MLS cryptography instead of placeholders
+2. **Interoperability**: Compatible with other MLS implementations
+3. **Maintainability**: Clear separation between MLS operations and application logic
+4. **Testability**: Can test against MLS test vectors
+
+## Risks and Mitigation
+
+1. **Risk**: Breaking existing functionality
+   - **Mitigation**: Comprehensive test suite before migration
+
+2. **Risk**: Performance degradation
+   - **Mitigation**: Benchmark before and after, optimize hot paths
+
+3. **Risk**: State corruption during migration
+   - **Mitigation**: Versioned state format, migration tools
+
+## Timeline Estimate
+
+- Phase 1: 2-3 days
+- Phase 2: 2-3 days
+- Phase 3: 1-2 days
+- Phase 4: 2-3 days
+- Testing & Documentation: 2-3 days
+
+**Total: 2-3 weeks for complete migration**
+
+## Conclusion
+
+The migration from simulated MLS operations to real dialog_mls implementation is necessary for security and functionality. The phased approach allows for incremental progress while maintaining system stability. The key challenge is managing state persistence with the MemoryStorage limitation, but this can be addressed through careful state serialization.

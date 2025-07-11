@@ -225,18 +225,175 @@ impl UnifiedEventStore {
         
         Ok(decrypted.into_bytes())
     }
+    
+    // MLS-specific storage methods
+    
+    pub async fn store_mls_group(&self, group_id: &[u8], epoch: u64) -> Result<()> {
+        use crate::mls_events::{MlsGroupStateEvent, KIND_MLS_GROUP_STATE};
+        
+        let event_data = MlsGroupStateEvent {
+            group_id: group_id.to_vec(),
+            epoch,
+            group_type: "dialog".to_string(),
+        };
+        
+        let event = event_data.to_event(&self.keys)?;
+        self.store_event(event).await?;
+        
+        Ok(())
+    }
+    
+    pub async fn load_mls_group(&self, group_id: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.backend.get_mls_group(group_id)
+    }
+    
+    pub async fn list_mls_groups(&self) -> Result<Vec<Vec<u8>>> {
+        self.backend.list_mls_groups()
+            .map(|ids| ids.into_iter()
+                .filter_map(|id| hex::decode(id).ok())
+                .collect())
+    }
+    
+    pub async fn store_key_package(&self, kp: &[u8], expiry: Timestamp) -> Result<()> {
+        use crate::mls_events::{MlsKeyPackageEvent, KIND_MLS_KEY_PACKAGE};
+        
+        let event_data = MlsKeyPackageEvent {
+            key_package: kp.to_vec(),
+            expiry,
+            credential_type: "basic".to_string(),
+        };
+        
+        let event = event_data.to_event(&self.keys)?;
+        self.store_event(event).await?;
+        
+        // Also store in LMDB for quick access
+        self.backend.store_key_package(&self.keys.public_key(), kp)?;
+        
+        Ok(())
+    }
+    
+    pub async fn get_valid_key_package(&self) -> Result<Option<Vec<u8>>> {
+        use crate::mls_events::KIND_MLS_KEY_PACKAGE;
+        
+        // First try LMDB backend
+        if let Some(kp) = self.backend.get_key_package(&self.keys.public_key())? {
+            return Ok(Some(kp));
+        }
+        
+        // Fallback to events
+        let filter = Filter::new()
+            .kind(KIND_MLS_KEY_PACKAGE)
+            .author(self.keys.public_key())
+            .limit(10);
+        
+        let events = self.query_events(filter).await?;
+        let now = Timestamp::now();
+        
+        for event in events {
+            if let Some(expiry) = event.tags.expiration() {
+                if expiry > now {
+                    if let Ok(kp) = nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
+                        return Ok(Some(kp));
+                    }
+                }
+            }
+        }
+        
+        Ok(None)
+    }
+    
+    pub async fn cleanup_expired_key_packages(&self) -> Result<usize> {
+        use crate::mls_events::KIND_MLS_KEY_PACKAGE;
+        
+        let filter = Filter::new()
+            .kind(KIND_MLS_KEY_PACKAGE)
+            .author(self.keys.public_key());
+        
+        let events = self.query_events(filter).await?;
+        let now = Timestamp::now();
+        let mut deleted = 0;
+        
+        for event in events {
+            if let Some(expiry) = event.tags.expiration() {
+                if expiry <= now {
+                    self.delete_event(event.id).await?;
+                    deleted += 1;
+                }
+            }
+        }
+        
+        Ok(deleted)
+    }
+    
+    pub async fn store_pending_welcome(&self, welcome: &[u8], from: PublicKey) -> Result<()> {
+        use crate::mls_events::{MlsWelcomeEvent, KIND_MLS_WELCOME};
+        use nostr::hashes::{Hash, sha256::Hash as Sha256};
+        
+        let welcome_id = hex::encode(Sha256::hash(welcome).as_byte_array());
+        
+        // Extract group_id from welcome if possible
+        // For now, use empty group_id
+        let event_data = MlsWelcomeEvent {
+            welcome: welcome.to_vec(),
+            from_pubkey: from,
+            group_id: vec![],
+        };
+        
+        let event = event_data.to_event(&self.keys)?;
+        self.store_event(event).await?;
+        
+        // Also store in LMDB for quick access
+        self.backend.store_pending_welcome(&welcome_id, &from, welcome)?;
+        
+        Ok(())
+    }
+    
+    pub async fn get_pending_welcomes(&self) -> Result<Vec<(PublicKey, Vec<u8>)>> {
+        self.backend.get_pending_welcomes()
+            .map(|welcomes| welcomes.into_iter()
+                .map(|(_, from, welcome)| (from, welcome))
+                .collect())
+    }
+    
+    pub async fn store_epoch_secret(&self, group_id: &[u8], epoch: u64, secret: &[u8]) -> Result<()> {
+        use crate::mls_events::{MlsEpochSecretEvent, KIND_MLS_EPOCH_SECRETS};
+        
+        let event_data = MlsEpochSecretEvent {
+            group_id: group_id.to_vec(),
+            epoch,
+            secret: secret.to_vec(),
+        };
+        
+        let event = event_data.to_event(&self.keys)?;
+        self.store_event(event).await?;
+        
+        // Also store in LMDB for quick access
+        self.backend.store_epoch_secret(group_id, epoch, secret)?;
+        
+        Ok(())
+    }
+    
+    pub async fn get_epoch_secret(&self, group_id: &[u8], epoch: u64) -> Result<Option<Vec<u8>>> {
+        self.backend.get_epoch_secret(group_id, epoch)
+    }
+    
+    /// Store full MLS group state (including serialized group)
+    pub async fn store_mls_group_state(&self, state: &dialog_mls::MlsGroupState) -> Result<()> {
+        // Store the serialized group state directly
+        self.backend.store_mls_group(&state.group_id, &state.serialized_group)?;
+        
+        // Also create event for tracking
+        self.store_mls_group(&state.group_id, state.epoch).await?;
+        
+        // Store all epoch secrets
+        for (epoch, secret) in &state.exporter_secrets {
+            self.store_epoch_secret(&state.group_id, *epoch, secret).await?;
+        }
+        
+        Ok(())
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MlsGroupState {
-    pub group_id: Vec<u8>,
-    pub epoch: u64,
-    pub members: Vec<String>,
-    pub admin_public_keys: Vec<String>,
-    pub relays: Vec<String>,
-    pub last_processed_event: Option<EventId>,
-    pub exporter_secrets: Vec<(u64, Vec<u8>)>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecryptedMessage {

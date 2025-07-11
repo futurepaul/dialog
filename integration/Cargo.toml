@@ -13,7 +13,6 @@ futures = "0.3"
 # Nostr dependencies
 nostr = { workspace = true }
 nostr-sdk = { workspace = true }
-nostr-mls = { workspace = true }
 
 # Local dependencies
 dialog_lib = { path = "../dialog_lib" }

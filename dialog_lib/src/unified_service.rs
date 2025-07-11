@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use nostr_sdk::prelude::*;
 use nostr_sdk::TagStandard;
-use nostr_mls::prelude::GroupId;
+use crate::GroupId;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -13,8 +13,9 @@ use crate::{
     mls_processor::{MlsGroupManager, ProcessingResult},
     service::MlsService,
     types::{Contact, Conversation, ConnectionStatus, UiUpdate, Profile, PendingInvite, Message, InviteListResult, MessageFetchResult},
-    unified_store::{UnifiedEventStore, MlsGroupState, DecryptedMessage, MlsStateType},
+    unified_store::{UnifiedEventStore, DecryptedMessage, MlsStateType},
 };
+use dialog_mls::MlsGroupState;
 
 pub struct UnifiedMlsService {
     keys: Keys,
@@ -22,6 +23,7 @@ pub struct UnifiedMlsService {
     client: Client,
     store: Arc<UnifiedEventStore>,
     group_manager: Arc<Mutex<MlsGroupManager>>,
+    mls_service: Arc<crate::mls_service::MlsService>,
     displayed_messages: Arc<RwLock<HashMap<GroupId, HashSet<String>>>>,
     active_conversation: Arc<RwLock<Option<String>>>,
     connection_status: Arc<RwLock<ConnectionStatus>>,
@@ -39,10 +41,15 @@ impl UnifiedMlsService {
             .map_err(|e| DialogError::Storage(e.to_string()))?;
         let store = Arc::new(store);
 
-        let group_manager = Arc::new(Mutex::new(
-            MlsGroupManager::new(keys.clone(), client.clone()).await
-                .map_err(|e| DialogError::MlsProcessor(e.to_string()))?
+        let mls_service = Arc::new(crate::mls_service::MlsService::new(
+            store.clone(),
+            keys.clone()
         ));
+        
+        let mut group_manager = MlsGroupManager::new(keys.clone(), client.clone()).await
+            .map_err(|e| DialogError::MlsProcessor(e.to_string()))?;
+        group_manager.set_mls_service(mls_service.clone());
+        let group_manager = Arc::new(Mutex::new(group_manager));
 
         Ok(Self {
             keys,
@@ -50,6 +57,7 @@ impl UnifiedMlsService {
             client,
             store,
             group_manager,
+            mls_service,
             displayed_messages: Arc::new(RwLock::new(HashMap::new())),
             active_conversation: Arc::new(RwLock::new(None)),
             connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
@@ -72,10 +80,15 @@ impl UnifiedMlsService {
                 .map_err(|e| DialogError::Storage(e.to_string()))?
         );
 
-        let group_manager = Arc::new(Mutex::new(
-            MlsGroupManager::new(keys.clone(), client.clone()).await
-                .map_err(|e| DialogError::MlsProcessor(e.to_string()))?
+        let mls_service = Arc::new(crate::mls_service::MlsService::new(
+            store.clone(),
+            keys.clone()
         ));
+        
+        let mut group_manager = MlsGroupManager::new(keys.clone(), client.clone()).await
+            .map_err(|e| DialogError::MlsProcessor(e.to_string()))?;
+        group_manager.set_mls_service(mls_service.clone());
+        let group_manager = Arc::new(Mutex::new(group_manager));
 
         Ok(Self {
             keys,
@@ -83,6 +96,7 @@ impl UnifiedMlsService {
             client,
             store,
             group_manager,
+            mls_service,
             displayed_messages: Arc::new(RwLock::new(HashMap::new())),
             active_conversation: Arc::new(RwLock::new(None)),
             connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
@@ -154,7 +168,7 @@ impl UnifiedMlsService {
         // Cache decrypted messages
         if !result.decrypted_messages.is_empty() {
             let messages_data = serde_json::to_vec(&result.decrypted_messages)
-                .map_err(|e| DialogError::General(e.to_string().into()))?;
+                .map_err(|e| DialogError::General(e.to_string()))?;
             
             self.store
                 .cache_mls_state(group_id, MlsStateType::DecryptedMessageCache, messages_data)
@@ -231,7 +245,7 @@ impl UnifiedMlsService {
         
         // Subscribe to all MLS-related events
         let output = client.subscribe(filter, None).await
-            .map_err(|e| DialogError::General(e.to_string().into()))?;
+            .map_err(|e| DialogError::General(e.to_string()))?;
         
         let sub_id = output.val;
 
@@ -406,11 +420,11 @@ impl MlsService for UnifiedMlsService {
             admin_public_keys: vec![self.keys.public_key().to_string()],
             relays: vec![self.relay_url.clone()],
             last_processed_event: None,
-            exporter_secrets: Vec::new(),
+            exporter_secrets: std::collections::BTreeMap::new(),
         };
         
         let state_data = serde_json::to_vec(&state)
-            .map_err(|e| DialogError::General(e.to_string().into()))?;
+            .map_err(|e| DialogError::General(e.to_string()))?;
         
         self.store
             .cache_mls_state(group_id.as_slice(), MlsStateType::GroupStateCache, state_data)
@@ -445,7 +459,7 @@ impl MlsService for UnifiedMlsService {
         *active = Some(conversation_id.to_string());
 
         let group_id = hex::decode(conversation_id)
-            .map_err(|e| DialogError::General(e.to_string().into()))?;
+            .map_err(|e| DialogError::General(e.to_string()))?;
 
         self.process_events_for_group(&group_id).await?;
 
@@ -510,7 +524,7 @@ impl MlsService for UnifiedMlsService {
 
         if let Some(event) = events.first() {
             let profile = serde_json::from_str(&event.content)
-                .map_err(|e| DialogError::General(e.to_string().into()))?;
+                .map_err(|e| DialogError::General(e.to_string()))?;
             Ok(Some(profile))
         } else {
             Ok(None)
@@ -519,7 +533,7 @@ impl MlsService for UnifiedMlsService {
 
     async fn publish_profile(&self, profile: &Profile) -> Result<()> {
         let content = serde_json::to_string(profile)
-            .map_err(|e| DialogError::General(e.to_string().into()))?;
+            .map_err(|e| DialogError::General(e.to_string()))?;
 
         let event = EventBuilder::new(Kind::Metadata, content)
             .sign_with_keys(&self.keys)
@@ -608,7 +622,7 @@ impl MlsService for UnifiedMlsService {
 
     async fn accept_invite(&self, group_id: &str) -> Result<()> {
         let group_id_bytes = hex::decode(group_id)
-            .map_err(|e| DialogError::General(e.to_string().into()))?;
+            .map_err(|e| DialogError::General(e.to_string()))?;
 
         // Process events for this group to accept the invite
         self.process_events_for_group(&group_id_bytes).await?;

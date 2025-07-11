@@ -1,6 +1,6 @@
 use crate::types::{Contact, Conversation, ConnectionStatus, Profile, InviteListResult, MessageFetchResult, UiUpdate};
 use crate::errors::Result;
-use nostr_mls::prelude::*;
+use nostr::PublicKey;
 use std::any::Any;
 use tokio::sync::mpsc;
 
@@ -10,7 +10,7 @@ pub trait MlsService: Send + Sync + std::fmt::Debug {
     async fn get_contacts(&self) -> Result<Vec<Contact>>;
     async fn get_conversations(&self) -> Result<Vec<Conversation>>;
     async fn get_connection_status(&self) -> Result<ConnectionStatus>;
-    async fn send_message(&self, group_id: &GroupId, content: &str) -> Result<()>;
+    async fn send_message(&self, group_id: &[u8], content: &str) -> Result<()>;
     async fn create_conversation(&self, name: &str, participants: Vec<PublicKey>) -> Result<String>;
     async fn add_contact(&self, pubkey: &str) -> Result<()>;
     async fn switch_conversation(&self, conversation_id: &str) -> Result<()>;
@@ -26,10 +26,10 @@ pub trait MlsService: Send + Sync + std::fmt::Debug {
     async fn publish_key_packages(&self) -> Result<Vec<String>>; // Returns event IDs
     async fn list_pending_invites(&self) -> Result<InviteListResult>;
     async fn accept_invite(&self, group_id: &str) -> Result<()>;
-    async fn fetch_and_process_group_events(&self, group_id: &GroupId) -> Result<()>;
+    async fn fetch_and_process_group_events(&self, group_id: &[u8]) -> Result<()>;
     
     // Message fetching
-    async fn fetch_messages(&self, group_id: &GroupId) -> Result<MessageFetchResult>;
+    async fn fetch_messages(&self, group_id: &[u8]) -> Result<MessageFetchResult>;
     
     // Real-time message subscription
     async fn subscribe_to_groups(&self, ui_sender: mpsc::Sender<UiUpdate>) -> Result<()>;

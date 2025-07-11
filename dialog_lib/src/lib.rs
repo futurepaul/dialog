@@ -5,6 +5,8 @@ pub mod config;
 pub mod unified_store;
 pub mod mls_processor;
 pub mod unified_service;
+pub mod mls_events;
+pub mod mls_service;
 
 #[cfg(test)]
 mod test_utils;
@@ -19,10 +21,11 @@ pub use config::DialogConfig;
 // Re-export unified store types
 pub use unified_store::{UnifiedEventStore, MlsStateType};
 
-// Re-export Nostr-MLS types to eliminate direct dependencies in UIs
-pub use nostr_mls::prelude::{
-    PublicKey, GroupId, Keys,
-};
+// Re-export core types from nostr crate
+pub use nostr::{PublicKey, Keys};
+
+// Re-export GroupId type alias
+pub type GroupId = Vec<u8>;
 
 // Re-export nostr utilities
 pub use nostr::nips::nip19::ToBech32;
@@ -41,7 +44,7 @@ pub struct DialogLib {
 impl DialogLib {
     /// Create a new DialogLib instance with generated keys
     pub async fn new() -> Result<Self> {
-        let keys = nostr_mls::prelude::Keys::generate();
+        let keys = Keys::generate();
         let config = DialogConfig::new();
         let relay_url = config.relay_urls.first()
             .ok_or_else(|| DialogError::General("No relay URLs configured".into()))?
@@ -53,7 +56,7 @@ impl DialogLib {
     }
     
     /// Create a new DialogLib instance with specific keys
-    pub async fn new_with_keys(keys: nostr_mls::prelude::Keys) -> Result<Self> {
+    pub async fn new_with_keys(keys: Keys) -> Result<Self> {
         let config = DialogConfig::new();
         let relay_url = config.relay_urls.first()
             .ok_or_else(|| DialogError::General("No relay URLs configured".into()))?
@@ -66,7 +69,7 @@ impl DialogLib {
     
     /// Create a new DialogLib instance with custom relay URL
     pub async fn new_with_relay(relay_url: impl Into<String>) -> Result<Self> {
-        let keys = nostr_mls::prelude::Keys::generate();
+        let keys = Keys::generate();
         let service: Arc<dyn MlsService> = Arc::new(
             UnifiedMlsService::new(keys, relay_url.into()).await?
         );
@@ -74,7 +77,7 @@ impl DialogLib {
     }
     
     /// Create a new DialogLib instance with specific keys and relay URL
-    pub async fn new_with_keys_and_relay(keys: nostr_mls::prelude::Keys, relay_url: impl Into<String>) -> Result<Self> {
+    pub async fn new_with_keys_and_relay(keys: Keys, relay_url: impl Into<String>) -> Result<Self> {
         let service: Arc<dyn MlsService> = Arc::new(
             UnifiedMlsService::new(keys, relay_url.into()).await?
         );
@@ -82,7 +85,7 @@ impl DialogLib {
     }
     
     /// Create a new DialogLib instance with persistent storage
-    pub async fn new_with_storage(keys: nostr_mls::prelude::Keys, relay_url: impl Into<String>, storage_path: impl AsRef<std::path::Path>) -> Result<Self> {
+    pub async fn new_with_storage(keys: Keys, relay_url: impl Into<String>, storage_path: impl AsRef<std::path::Path>) -> Result<Self> {
         let service: Arc<dyn MlsService> = Arc::new(
             UnifiedMlsService::new_with_storage(keys, relay_url.into(), storage_path).await?
         );
@@ -106,12 +109,12 @@ impl DialogLib {
     }
     
     /// Send a message to a conversation
-    pub async fn send_message(&self, group_id: &nostr_mls::prelude::GroupId, content: &str) -> Result<()> {
+    pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<()> {
         self.service.send_message(group_id, content).await
     }
     
     /// Create a new conversation
-    pub async fn create_conversation(&self, name: &str, participants: Vec<nostr_mls::prelude::PublicKey>) -> Result<String> {
+    pub async fn create_conversation(&self, name: &str, participants: Vec<PublicKey>) -> Result<String> {
         self.service.create_conversation(name, participants).await
     }
     

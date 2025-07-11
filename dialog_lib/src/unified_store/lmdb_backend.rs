@@ -9,6 +9,11 @@ pub struct LmdbBackend {
     events: Database<Str, SerdeJson<Event>>,
     index_by_kind: Database<SerdeJson<(Kind, Timestamp)>, Str>,
     index_by_author: Database<SerdeJson<(PublicKey, Timestamp)>, Str>,
+    // MLS-specific databases
+    mls_groups: Database<Str, heed::types::Bytes>,           // group_id -> MlsGroupState
+    mls_key_packages: Database<Str, heed::types::Bytes>,     // pubkey -> Vec<KeyPackage>
+    mls_welcomes: Database<Str, heed::types::Bytes>,         // welcome_id -> (PublicKey, Welcome)
+    mls_epoch_secrets: Database<Str, heed::types::Bytes>,    // (group_id, epoch) -> secret
 }
 
 impl LmdbBackend {
@@ -35,7 +40,7 @@ impl LmdbBackend {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(10 * 1024 * 1024 * 1024) // 10GB
-                .max_dbs(10)
+                .max_dbs(15) // Increased for MLS databases
                 .open(&db_dir)
                 .map_err(|e| UnifiedStoreError::Database(e.to_string()))?
         };
@@ -50,6 +55,16 @@ impl LmdbBackend {
         let index_by_author = env.create_database(&mut wtxn, Some("index_by_author"))
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
+        // Create MLS-specific databases
+        let mls_groups = env.create_database(&mut wtxn, Some("mls_groups"))
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        let mls_key_packages = env.create_database(&mut wtxn, Some("mls_key_packages"))
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        let mls_welcomes = env.create_database(&mut wtxn, Some("mls_welcomes"))
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        let mls_epoch_secrets = env.create_database(&mut wtxn, Some("mls_epoch_secrets"))
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
         wtxn.commit()
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
@@ -58,6 +73,10 @@ impl LmdbBackend {
             events,
             index_by_kind,
             index_by_author,
+            mls_groups,
+            mls_key_packages,
+            mls_welcomes,
+            mls_epoch_secrets,
         })
     }
     
@@ -233,6 +252,145 @@ impl LmdbBackend {
         }
         
         Ok(events)
+    }
+    
+    // MLS-specific storage methods
+    
+    pub fn store_mls_group(&self, group_id: &[u8], group_state: &[u8]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let group_id_hex = hex::encode(group_id);
+        self.mls_groups.put(&mut wtxn, &group_id_hex, group_state)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    pub fn get_mls_group(&self, group_id: &[u8]) -> Result<Option<Vec<u8>>> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let group_id_hex = hex::encode(group_id);
+        self.mls_groups.get(&rtxn, &group_id_hex)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))
+            .map(|opt| opt.map(|bytes| bytes.to_vec()))
+    }
+    
+    pub fn list_mls_groups(&self) -> Result<Vec<String>> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let mut group_ids = Vec::new();
+        let iter = self.mls_groups.iter(&rtxn)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        for result in iter {
+            let (group_id, _) = result
+                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+            group_ids.push(group_id.to_string());
+        }
+        
+        Ok(group_ids)
+    }
+    
+    pub fn store_key_package(&self, pubkey: &PublicKey, key_package: &[u8]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let pubkey_hex = pubkey.to_hex();
+        self.mls_key_packages.put(&mut wtxn, &pubkey_hex, key_package)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    pub fn get_key_package(&self, pubkey: &PublicKey) -> Result<Option<Vec<u8>>> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let pubkey_hex = pubkey.to_hex();
+        self.mls_key_packages.get(&rtxn, &pubkey_hex)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))
+            .map(|opt| opt.map(|bytes| bytes.to_vec()))
+    }
+    
+    pub fn store_pending_welcome(&self, welcome_id: &str, from_pubkey: &PublicKey, welcome: &[u8]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        // Serialize the tuple (PublicKey, Welcome) as JSON
+        let data = serde_json::json!({
+            "from": from_pubkey.to_hex(),
+            "welcome": nostr::base64::engine::general_purpose::STANDARD.encode(welcome)
+        });
+        let serialized = serde_json::to_vec(&data)?;
+        
+        self.mls_welcomes.put(&mut wtxn, welcome_id, &serialized)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    pub fn get_pending_welcomes(&self) -> Result<Vec<(String, PublicKey, Vec<u8>)>> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let mut welcomes = Vec::new();
+        let iter = self.mls_welcomes.iter(&rtxn)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        for result in iter {
+            let (welcome_id, data) = result
+                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+            
+            let parsed: serde_json::Value = serde_json::from_slice(data)?;
+            let from_hex = parsed["from"].as_str()
+                .ok_or_else(|| UnifiedStoreError::Database("Missing 'from' field".to_string()))?;
+            let from_pubkey = PublicKey::from_hex(from_hex)
+                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+            let welcome_b64 = parsed["welcome"].as_str()
+                .ok_or_else(|| UnifiedStoreError::Database("Missing 'welcome' field".to_string()))?;
+            let welcome = nostr::base64::engine::general_purpose::STANDARD.decode(welcome_b64)
+                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+            
+            welcomes.push((welcome_id.to_string(), from_pubkey, welcome));
+        }
+        
+        Ok(welcomes)
+    }
+    
+    pub fn store_epoch_secret(&self, group_id: &[u8], epoch: u64, secret: &[u8]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let key = format!("{}-{}", hex::encode(group_id), epoch);
+        self.mls_epoch_secrets.put(&mut wtxn, &key, secret)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    pub fn get_epoch_secret(&self, group_id: &[u8], epoch: u64) -> Result<Option<Vec<u8>>> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let key = format!("{}-{}", hex::encode(group_id), epoch);
+        self.mls_epoch_secrets.get(&rtxn, &key)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))
+            .map(|opt| opt.map(|bytes| bytes.to_vec()))
     }
 }
 

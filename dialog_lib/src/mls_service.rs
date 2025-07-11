@@ -1,0 +1,205 @@
+//! MLS Service - Bridges dialog_mls and UnifiedEventStore
+//! 
+//! This service handles all MLS operations, managing the stateless
+//! dialog_mls library and persisting state through UnifiedEventStore.
+
+use std::sync::Arc;
+use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
+use crate::{DialogError, Result, UnifiedEventStore};
+use dialog_mls::{
+    DialogMls, NostrGroupConfigData, KeyPackageResult
+};
+use openmls_basic_credential::SignatureKeyPair;
+
+/// MLS Service that bridges dialog_mls and storage
+pub struct MlsService {
+    mls: DialogMls,
+    store: Arc<UnifiedEventStore>,
+    keys: Keys,
+}
+
+impl MlsService {
+    /// Create a new MLS service
+    pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
+        Self {
+            mls: DialogMls::new(),
+            store,
+            keys,
+        }
+    }
+    
+    /// Generate a key package for the current user
+    async fn generate_key_package(&self) -> Result<KeyPackageResult> {
+        // Generate a new key package
+        let kp_result = self.mls.generate_key_package(&self.keys.public_key())
+            .map_err(|e| DialogError::MlsError(format!("Failed to generate key package: {}", e)))?;
+        
+        // Store with 30 day expiry
+        let expiry = Timestamp::now() + 86400 * 30;
+        self.store.store_key_package(&kp_result.serialized_key_package, expiry).await?;
+        
+        Ok(kp_result)
+    }
+    
+    /// Create a new MLS group
+    pub async fn create_group(&self, config: NostrGroupConfigData) -> Result<Vec<u8>> {
+        // 1. Generate creator's key package if needed
+        let kp_result = self.generate_key_package().await?;
+        
+        // 2. Call dialog_mls to create group
+        let result = self.mls.create_group(
+            &self.keys.public_key(),
+            &kp_result.signature_keypair,
+            config
+        ).map_err(|e| DialogError::MlsError(format!("Failed to create group: {}", e)))?;
+        
+        // 3. Store in LMDB via unified store
+        self.store.store_mls_group_state(&result.group_state).await?;
+        
+        // 4. Create and store group info event
+        let group_info_event = self.sign_event(result.group_info_event).await?;
+        self.store.store_event(group_info_event).await?;
+        
+        Ok(result.group_state.group_id)
+    }
+    
+    /// Add members to a group
+    pub async fn add_members(
+        &self,
+        group_state: &[u8],
+        signer: &SignatureKeyPair,
+        members: Vec<(PublicKey, Vec<u8>)> // (pubkey, serialized_key_package)
+    ) -> Result<dialog_mls::UpdateGroupResult> {
+        // Parse key packages
+        let mut parsed_members = Vec::new();
+        for (pubkey, kp_data) in members {
+            let kp = self.mls.parse_key_package(&kp_data)
+                .map_err(|e| DialogError::MlsError(format!("Failed to parse key package: {}", e)))?;
+            parsed_members.push((pubkey, kp));
+        }
+        
+        // Add members
+        let result = self.mls.add_members(group_state, signer, parsed_members)
+            .map_err(|e| DialogError::MlsError(format!("Failed to add members: {}", e)))?;
+        
+        // Store updated state
+        self.store.store_mls_group_state(&result.updated_group_state).await?;
+        
+        Ok(result)
+    }
+    
+    /// Send a message to a group
+    pub async fn send_message(&self, group_state: &[u8], signer: &SignatureKeyPair, content: &str) -> Result<EventId> {
+        // Encrypt message
+        let result = self.mls.encrypt_message(
+            group_state,
+            signer,
+            content.as_bytes()
+        ).map_err(|e| DialogError::MlsError(format!("Failed to encrypt message: {}", e)))?;
+        
+        // Create NIP-17 private message event
+        let encrypted_event = self.create_nip17_event(
+            &result.ciphertext,
+            &result.group_id,
+            result.epoch
+        ).await?;
+        
+        // Store and return event ID
+        self.store.store_event(encrypted_event.clone()).await?;
+        
+        Ok(encrypted_event.id)
+    }
+    
+    /// Decrypt a received message
+    pub async fn decrypt_message(
+        &self,
+        group_state: &[u8],
+        signer: &SignatureKeyPair,
+        ciphertext: &[u8]
+    ) -> Result<dialog_mls::DecryptionResult> {
+        // Decrypt message
+        let result = self.mls.decrypt_message(
+            group_state,
+            signer,
+            ciphertext
+        ).map_err(|e| DialogError::MlsError(format!("Failed to decrypt message: {}", e)))?;
+        
+        // Update state if changed
+        if let Some(new_state) = &result.updated_group_state {
+            self.store.store_mls_group_state(new_state).await?;
+        }
+        
+        Ok(result)
+    }
+    
+    /// Process a welcome message to join a group
+    pub async fn process_welcome(
+        &self,
+        welcome: &[u8],
+        signer: &SignatureKeyPair,
+    ) -> Result<dialog_mls::JoinGroupResult> {
+        // Process the welcome
+        let result = self.mls.process_welcome(
+            welcome,
+            signer,
+        ).map_err(|e| DialogError::MlsError(format!("Failed to process welcome: {}", e)))?;
+        
+        // Store the new group state
+        self.store.store_mls_group_state(&result.group_state).await?;
+        
+        Ok(result)
+    }
+    
+    /// Get the group metadata
+    pub fn get_group_metadata(&self, group_state: &[u8]) -> Result<dialog_mls::extension::NostrGroupDataExtension> {
+        self.mls.get_group_metadata(group_state)
+            .map_err(|e| DialogError::MlsError(format!("Failed to get group metadata: {}", e)))
+    }
+    
+    /// Get the group members
+    pub fn get_group_members(&self, group_state: &[u8]) -> Result<Vec<(PublicKey, openmls::prelude::LeafNodeIndex)>> {
+        self.mls.get_group_members(group_state)
+            .map_err(|e| DialogError::MlsError(format!("Failed to get group members: {}", e)))
+    }
+    
+    /// List all MLS groups
+    pub async fn list_groups(&self) -> Result<Vec<Vec<u8>>> {
+        self.store.list_mls_groups().await
+    }
+    
+    /// Create a NIP-17 private message event
+    async fn create_nip17_event(
+        &self,
+        ciphertext: &[u8],
+        group_id: &[u8],
+        epoch: u64
+    ) -> Result<nostr::Event> {
+        let content = nostr::base64::engine::general_purpose::STANDARD.encode(ciphertext);
+        let group_id_hex = hex::encode(group_id);
+        
+        let event = EventBuilder::new(
+            Kind::PrivateDirectMessage,
+            content,
+        )
+        .tags([
+            Tag::custom(nostr::TagKind::Custom("h".into()), vec![group_id_hex]),
+            Tag::custom(nostr::TagKind::Custom("mls_epoch".into()), vec![epoch.to_string()]),
+        ])
+        .sign_with_keys(&self.keys)?;
+        
+        Ok(event)
+    }
+    
+    /// Sign an unsigned event
+    async fn sign_event(&self, unsigned: nostr::UnsignedEvent) -> Result<nostr::Event> {
+        let event = EventBuilder::from(unsigned)
+            .sign_with_keys(&self.keys)?;
+        Ok(event)
+    }
+}
+
+impl From<dialog_mls::Error> for DialogError {
+    fn from(err: dialog_mls::Error) -> Self {
+        DialogError::General(format!("MLS error: {}", err))
+    }
+}

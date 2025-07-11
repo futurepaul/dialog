@@ -3,12 +3,13 @@ pub mod operations;
 pub mod pipeline;
 
 use nostr_sdk::prelude::*;
-use nostr_mls::prelude::GroupId;
-use nostr_mls::Error as NostrMlsError;
+use crate::GroupId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use std::sync::Arc;
 
-use crate::unified_store::{MlsGroupState, UnifiedEventStore, MlsStateType};
+use crate::unified_store::{UnifiedEventStore, MlsStateType};
+use dialog_mls::MlsGroupState;
 
 // Re-export for convenience
 pub use self::pipeline::ProcessingResult;
@@ -19,7 +20,7 @@ pub use self::pipeline::ProcessingPipeline;
 #[derive(Debug, Error)]
 pub enum ProcessorError {
     #[error("MLS error: {0}")]
-    Mls(#[from] NostrMlsError),
+    Mls(String),
     #[error("Invalid event: {0}")]
     InvalidEvent(String),
     #[error("Group not found: {0}")]
@@ -52,6 +53,10 @@ impl MlsProcessor {
             client,
             pipeline,
         })
+    }
+    
+    pub fn set_mls_service(&mut self, mls_service: Arc<crate::mls_service::MlsService>) {
+        self.pipeline.set_mls_service(mls_service);
     }
 
     pub async fn process_events(
@@ -128,8 +133,8 @@ impl MlsProcessor {
             store,
         ).await.map_err(|e| ProcessorError::Processing(e))?;
         
-        // Convert bytes to GroupId
-        let group_id = GroupId::from_slice(&group_id_bytes);
+        // group_id_bytes is already our GroupId type (Vec<u8>)
+        let group_id = group_id_bytes;
         
         Ok((group_id, events))
     }
@@ -141,7 +146,7 @@ impl MlsProcessor {
         store: &UnifiedEventStore,
     ) -> Result<Event> {
         self.pipeline.send_message(
-            group_id.as_slice(),
+            &group_id,
             content,
             store,
         ).await.map_err(|e| ProcessorError::Processing(e))
@@ -176,6 +181,10 @@ impl MlsGroupManager {
             processor: MlsProcessor::new(keys, client).await?,
         })
     }
+    
+    pub fn set_mls_service(&mut self, mls_service: Arc<crate::mls_service::MlsService>) {
+        self.processor.set_mls_service(mls_service);
+    }
 
     pub fn get_processor(&self) -> &MlsProcessor {
         &self.processor
@@ -186,23 +195,9 @@ impl MlsGroupManager {
         Ok(Vec::new())
     }
     
-    pub async fn publish_key_packages(&self, count: usize) -> Result<Vec<Event>> {
-        let mut events = Vec::new();
-        
-        for _ in 0..count {
-            let unsigned = operations::MlsOperations::generate_key_package(&self.processor.keys, 30)
-                .map_err(|e| ProcessorError::Processing(e))?;
-            let signed = unsigned.sign_with_keys(&self.processor.keys)
-                .map_err(|e| ProcessorError::Nostr(e.to_string()))?;
-            events.push(signed);
-        }
-        
-        // Publish to relay
-        for event in &events {
-            self.processor.client.send_event(&event).await
-                .map_err(|e| ProcessorError::Nostr(e.to_string()))?;
-        }
-        
-        Ok(events)
+    pub async fn publish_key_packages(&self, _count: usize) -> Result<Vec<Event>> {
+        // TODO: Implement key package publishing with dialog_mls
+        // This will be handled by the MlsService
+        Ok(Vec::new())
     }
 }

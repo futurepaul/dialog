@@ -6,9 +6,7 @@ edition = "2021"
 [dependencies]
 dialog_lib = { path = "../dialog_lib" }
 nostr = { workspace = true }
-nostr-mls = { workspace = true }
-nostr-mls-sqlite-storage = { workspace = true }
-nostr-mls-memory-storage = { workspace = true }
+dialog_mls = { workspace = true }
 nostr-sdk = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
@@ -24,4 +22,3 @@ hex = "0.4.3"
 assert_cmd = "2.0"
 predicates = "3.0"
 anyhow = "1.0"
-nostr-mls-storage = { workspace = true }
