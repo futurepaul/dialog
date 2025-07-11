@@ -19,7 +19,7 @@ pub struct KeyPackageResult {
 }
 
 /// Key package operations
-impl super::DialogMls {
+impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     /// Generate a new key package with Nostr identity
     ///
     /// # Arguments

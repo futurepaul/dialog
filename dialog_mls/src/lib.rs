@@ -4,6 +4,7 @@
 //! designed to work with event-sourced architectures and explicit state management.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use nostr::{PublicKey, UnsignedEvent};
 use openmls::prelude::*;
@@ -15,21 +16,29 @@ pub mod error;
 pub mod extension;
 pub mod groups;
 pub mod key_packages;
+pub mod lmdb_storage_provider;
 
-pub use constants::DEFAULT_CIPHERSUITE;
-pub use crypto_provider::DialogMlsProvider;
+pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
+pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider, LmdbDialogMlsProvider};
 pub use error::Error;
+pub use lmdb_storage_provider::{LmdbBackend, LmdbStorageProvider};
 pub use extension::NostrGroupDataExtension;
 pub use key_packages::KeyPackageResult;
 
 /// Result type for Dialog MLS operations
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Main DialogMls struct - no storage parameter!
-pub struct DialogMls {
+/// Main DialogMls struct - generic over provider type
+pub struct DialogMls<P: openmls_traits::OpenMlsProvider> {
     ciphersuite: Ciphersuite,
-    provider: DialogMlsProvider,
+    provider: P,
 }
+
+/// Type alias for the default MemoryStorage-based DialogMls
+pub type MemoryDialogMls = DialogMls<MemoryDialogMlsProvider>;
+
+/// Type alias for LMDB-based DialogMls
+pub type LmdbDialogMls<B> = DialogMls<LmdbDialogMlsProvider<B>>;
 
 /// Explicit state that callers manage
 #[derive(Debug, Clone)]
@@ -91,25 +100,17 @@ pub struct NostrGroupConfigData {
     pub image_key: Option<Vec<u8>>,
 }
 
-impl DialogMls {
-    /// Create a new DialogMls instance
-    pub fn new() -> Self {
-        Self {
-            ciphersuite: DEFAULT_CIPHERSUITE,
-            provider: DialogMlsProvider::new(),
-        }
-    }
-
-    /// Create a new DialogMls instance with custom ciphersuite
-    pub fn with_ciphersuite(ciphersuite: Ciphersuite) -> Self {
+impl<P: openmls_traits::OpenMlsProvider> DialogMls<P> {
+    /// Create a new DialogMls instance with custom provider
+    pub fn with_provider(ciphersuite: Ciphersuite, provider: P) -> Self {
         Self {
             ciphersuite,
-            provider: DialogMlsProvider::new(),
+            provider,
         }
     }
 
     /// Get the provider for lower-level operations
-    pub fn provider(&self) -> &DialogMlsProvider {
+    pub fn provider(&self) -> &P {
         &self.provider
     }
 
@@ -149,34 +150,35 @@ impl DialogMls {
         self.deserialize_group_from_storage(group_state)
     }
 
-    /// Serialize group state for storage by extracting the group ID
+    /// Serialize group state for storage - uses OpenMLS storage provider pattern
     fn serialize_group_for_storage(&self, group: &MlsGroup) -> Result<Vec<u8>> {
-        // For OpenMLS 0.6 with proper storage, we only need to track the group ID
-        // The actual group state is managed by the StorageProvider
-        // We store the group ID so we can load the group later using MlsGroup::load()
-        Ok(group.group_id().to_vec())
+        // In OpenMLS 0.6, we can't serialize MlsGroup directly
+        // Instead, we serialize the storage provider state that contains the group
+        
+        // For now, we'll store a minimal representation and rely on 
+        // the storage provider having the actual group state
+        let group_id = group.group_id().to_vec();
+        let epoch = group.epoch().as_u64();
+        
+        // Create a minimal state representation 
+        use serde_json;
+        let state_info = serde_json::json!({
+            "group_id": nostr::util::hex::encode(&group_id),
+            "epoch": epoch,
+            "storage_available": true
+        });
+        
+        serde_json::to_vec(&state_info)
+            .map_err(|e| Error::UnsupportedMessage(format!("Failed to serialize group info: {}", e)))
     }
 
-    /// Deserialize group state from storage using OpenMLS load mechanism
-    fn deserialize_group_from_storage(&self, data: &[u8]) -> Result<MlsGroup> {
-        // Extract the group ID from the serialized data
-        let group_id = GroupId::from_slice(data);
-        
-        // Use OpenMLS's built-in load mechanism to restore the group
-        // This retrieves the group from the StorageProvider
-        match MlsGroup::load(self.provider.storage(), &group_id) {
-            Ok(Some(group)) => Ok(group),
-            Ok(None) => {
-                // Group doesn't exist in storage
-                Err(Error::UnsupportedMessage(
-                    "Group not found in storage - this may indicate the use of volatile MemoryStorage".to_string()
-                ))
-            }
-            Err(e) => {
-                // Storage error
-                Err(Error::MemoryStorage(e))
-            }
-        }
+    /// Deserialize group state from storage - BLOCKING MemoryStorage approach
+    fn deserialize_group_from_storage(&self, _data: &[u8]) -> Result<MlsGroup> {
+        // This method can no longer work reliably because each CLI run creates a new MemoryStorage
+        // The real solution is to not use this method for cross-session persistence
+        Err(Error::UnsupportedMessage(
+            "Cross-session group loading not supported with MemoryStorage. Groups must be managed differently.".to_string()
+        ))
     }
 
     /// Extract Nostr identity from OpenMLS credential
@@ -224,6 +226,21 @@ impl DialogMls {
         }
     }
 
+    /// Check if a group exists in the current storage
+    pub fn has_group_in_memory(&self, group_id: &[u8]) -> bool {
+        let group_id_obj = GroupId::from_slice(group_id);
+        // Try to load the group - if it exists, this will succeed
+        matches!(MlsGroup::load(self.provider.storage(), &group_id_obj), Ok(Some(_)))
+    }
+    
+    /// Get all group IDs currently in storage
+    pub fn list_groups_in_memory(&self) -> Vec<Vec<u8>> {
+        // Unfortunately, storage providers don't provide a direct way to list groups
+        // This is a limitation of OpenMLS storage providers
+        // We'll need to track this at the MlsService level
+        vec![]
+    }
+
     /// Create a placeholder group info event
     /// TODO: Implement proper event creation based on group context
     fn create_group_info_event(&self, _group: &MlsGroup) -> Result<UnsignedEvent> {
@@ -247,7 +264,43 @@ impl DialogMls {
     }
 }
 
-impl Default for DialogMls {
+impl MemoryDialogMls {
+    /// Create a new DialogMls instance with MemoryStorage
+    pub fn new() -> Self {
+        Self {
+            ciphersuite: DEFAULT_CIPHERSUITE,
+            provider: MemoryDialogMlsProvider::new(),
+        }
+    }
+
+    /// Create a new DialogMls instance with custom ciphersuite and MemoryStorage
+    pub fn with_ciphersuite(ciphersuite: Ciphersuite) -> Self {
+        Self {
+            ciphersuite,
+            provider: MemoryDialogMlsProvider::new(),
+        }
+    }
+}
+
+impl<B: LmdbBackend> LmdbDialogMls<B> {
+    /// Create a new DialogMls instance with LMDB storage
+    pub fn new_with_lmdb(backend: Arc<B>) -> Self {
+        Self {
+            ciphersuite: DEFAULT_CIPHERSUITE,
+            provider: LmdbDialogMlsProvider::new_with_lmdb(backend),
+        }
+    }
+
+    /// Create a new DialogMls instance with custom ciphersuite and LMDB storage
+    pub fn with_ciphersuite_and_lmdb(ciphersuite: Ciphersuite, backend: Arc<B>) -> Self {
+        Self {
+            ciphersuite,
+            provider: LmdbDialogMlsProvider::new_with_lmdb(backend),
+        }
+    }
+}
+
+impl Default for MemoryDialogMls {
     fn default() -> Self {
         Self::new()
     }
@@ -258,15 +311,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_new_dialog_mls() {
-        let mls = DialogMls::new();
+    fn test_new_memory_dialog_mls() {
+        let mls = MemoryDialogMls::new();
         assert_eq!(mls.ciphersuite(), DEFAULT_CIPHERSUITE);
     }
 
     #[test]
-    fn test_with_ciphersuite() {
+    fn test_memory_with_ciphersuite() {
         let custom_ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
-        let mls = DialogMls::with_ciphersuite(custom_ciphersuite);
+        let mls = MemoryDialogMls::with_ciphersuite(custom_ciphersuite);
         assert_eq!(mls.ciphersuite(), custom_ciphersuite);
     }
 }

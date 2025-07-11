@@ -309,7 +309,7 @@ impl UnifiedEventStore {
         
         for event in events {
             if let Some(expiry) = event.tags.expiration() {
-                if expiry > now {
+                if *expiry > now {
                     if let Ok(kp) = nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
                         return Ok(Some(kp));
                     }
@@ -333,7 +333,7 @@ impl UnifiedEventStore {
         
         for event in events {
             if let Some(expiry) = event.tags.expiration() {
-                if expiry <= now {
+                if *expiry <= now {
                     self.delete_event(event.id).await?;
                     deleted += 1;
                 }
@@ -409,6 +409,108 @@ impl UnifiedEventStore {
         }
         
         Ok(())
+    }
+    
+    /// Store complete group metadata for recreation
+    pub async fn store_group_metadata(
+        &self,
+        group_id: &[u8],
+        metadata: &dialog_mls::NostrGroupConfigData,
+        creator_pubkey: &PublicKey,
+    ) -> Result<()> {
+        use serde_json;
+        
+        let metadata_json = serde_json::json!({
+            "group_id": nostr::util::hex::encode(group_id),
+            "name": metadata.name,
+            "description": metadata.description,
+            "creator": creator_pubkey.to_hex(),
+            "admins": metadata.admins.iter().map(|pk| pk.to_hex()).collect::<Vec<_>>(),
+            "relays": metadata.relays,
+            "image_url": metadata.image_url,
+            "created_at": Timestamp::now().as_u64(),
+        });
+        
+        let metadata_bytes = serde_json::to_vec(&metadata_json)
+            .map_err(|e| UnifiedStoreError::Serialization(e))?;
+        
+        // Store using the group state cache mechanism
+        self.cache_mls_state(
+            group_id,
+            MlsStateType::GroupStateCache,
+            metadata_bytes,
+        ).await
+    }
+    
+    /// Retrieve complete group metadata for recreation
+    pub async fn get_group_metadata(
+        &self,
+        group_id: &[u8],
+    ) -> Result<Option<(dialog_mls::NostrGroupConfigData, PublicKey)>> {
+        use serde_json;
+        
+        // Get metadata from cache
+        let metadata_bytes = match self.get_cached_mls_state(
+            group_id,
+            MlsStateType::GroupStateCache,
+        ).await? {
+            Some(data) => data,
+            None => return Ok(None),
+        };
+        
+        // Parse metadata
+        let metadata_json: serde_json::Value = serde_json::from_slice(&metadata_bytes)
+            .map_err(|e| UnifiedStoreError::Serialization(e))?;
+        
+        let name = metadata_json["name"]
+            .as_str()
+            .ok_or_else(|| UnifiedStoreError::Database("Missing name in metadata".to_string()))?;
+        
+        let description = metadata_json["description"]
+            .as_str()
+            .ok_or_else(|| UnifiedStoreError::Database("Missing description in metadata".to_string()))?;
+            
+        let creator_hex = metadata_json["creator"]
+            .as_str()
+            .ok_or_else(|| UnifiedStoreError::Database("Missing creator in metadata".to_string()))?;
+            
+        let creator_pubkey = PublicKey::from_hex(creator_hex)
+            .map_err(|e| UnifiedStoreError::Database(format!("Invalid creator pubkey: {}", e)))?;
+        
+        let admins = metadata_json["admins"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(|hex| PublicKey::from_hex(hex).ok())
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![creator_pubkey.clone()]);
+        
+        let relays = metadata_json["relays"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        
+        let image_url = metadata_json["image_url"]
+            .as_str()
+            .map(|s| s.to_string());
+        
+        let config = dialog_mls::NostrGroupConfigData {
+            name: name.to_string(),
+            description: description.to_string(),
+            admins,
+            relays,
+            image_url,
+            image_key: None, // Not stored yet
+        };
+        
+        Ok(Some((config, creator_pubkey)))
     }
 }
 

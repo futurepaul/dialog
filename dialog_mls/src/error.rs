@@ -18,6 +18,7 @@ use openmls::group::{
 use openmls::key_packages::errors::{KeyPackageNewError, KeyPackageVerifyError};
 use openmls_traits::types::CryptoError;
 use openmls_memory_storage::MemoryStorageError;
+use crate::lmdb_storage_provider::LmdbStorageError;
 
 /// Dialog MLS error
 #[derive(Debug)]
@@ -78,6 +79,8 @@ pub enum Error {
     NostrGroupDataExtensionNotFound,
     /// Memory storage error
     MemoryStorage(MemoryStorageError),
+    /// LMDB storage error
+    LmdbStorage(LmdbStorageError<heed::Error>),
     /// Unsupported message type
     UnsupportedMessage(String),
 }
@@ -117,6 +120,7 @@ impl fmt::Display for Error {
                 write!(f, "Nostr group data extension not found")
             }
             Self::MemoryStorage(e) => write!(f, "Memory Storage: {e}"),
+            Self::LmdbStorage(e) => write!(f, "LMDB Storage: {e}"),
             Self::UnsupportedMessage(s) => write!(f, "Unsupported Message: {s}"),
         }
     }
@@ -280,43 +284,92 @@ impl From<MemoryStorageError> for Error {
     }
 }
 
+impl From<LmdbStorageError<heed::Error>> for Error {
+    fn from(e: LmdbStorageError<heed::Error>) -> Self {
+        Self::LmdbStorage(e)
+    }
+}
+
 impl From<NewGroupError<MemoryStorageError>> for Error {
-    fn from(e: NewGroupError<MemoryStorageError>) -> Self {
+    fn from(_e: NewGroupError<MemoryStorageError>) -> Self {
         // For now, just wrap all NewGroupError as generic OpenMLS errors
         Self::UnexpectedExtensionType
     }
 }
 
 impl From<AddMembersError<MemoryStorageError>> for Error {
-    fn from(e: AddMembersError<MemoryStorageError>) -> Self {
+    fn from(_e: AddMembersError<MemoryStorageError>) -> Self {
         // For now, just wrap all AddMembersError as generic OpenMLS errors
         Self::UnexpectedExtensionType
     }
 }
 
 impl From<MergePendingCommitError<MemoryStorageError>> for Error {
-    fn from(e: MergePendingCommitError<MemoryStorageError>) -> Self {
+    fn from(_e: MergePendingCommitError<MemoryStorageError>) -> Self {
         // For now, just wrap all MergePendingCommitError as generic OpenMLS errors
         Self::UnexpectedExtensionType
     }
 }
 
 impl From<SelfUpdateError<MemoryStorageError>> for Error {
-    fn from(e: SelfUpdateError<MemoryStorageError>) -> Self {
+    fn from(_e: SelfUpdateError<MemoryStorageError>) -> Self {
         // For now, just wrap all SelfUpdateError as generic OpenMLS errors
         Self::UnexpectedExtensionType
     }
 }
 
 impl From<WelcomeError<MemoryStorageError>> for Error {
-    fn from(e: WelcomeError<MemoryStorageError>) -> Self {
+    fn from(_e: WelcomeError<MemoryStorageError>) -> Self {
         // For now, just wrap all WelcomeError as generic OpenMLS errors
         Self::UnexpectedExtensionType
     }
 }
 
 impl From<RemoveMembersError<MemoryStorageError>> for Error {
-    fn from(e: RemoveMembersError<MemoryStorageError>) -> Self {
+    fn from(_e: RemoveMembersError<MemoryStorageError>) -> Self {
+        // For now, just wrap all RemoveMembersError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+// LMDB storage error conversions
+impl From<NewGroupError<LmdbStorageError<heed::Error>>> for Error {
+    fn from(_e: NewGroupError<LmdbStorageError<heed::Error>>) -> Self {
+        // For now, just wrap all NewGroupError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<AddMembersError<LmdbStorageError<heed::Error>>> for Error {
+    fn from(_e: AddMembersError<LmdbStorageError<heed::Error>>) -> Self {
+        // For now, just wrap all AddMembersError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<MergePendingCommitError<LmdbStorageError<heed::Error>>> for Error {
+    fn from(_e: MergePendingCommitError<LmdbStorageError<heed::Error>>) -> Self {
+        // For now, just wrap all MergePendingCommitError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<SelfUpdateError<LmdbStorageError<heed::Error>>> for Error {
+    fn from(_e: SelfUpdateError<LmdbStorageError<heed::Error>>) -> Self {
+        // For now, just wrap all SelfUpdateError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<WelcomeError<LmdbStorageError<heed::Error>>> for Error {
+    fn from(_e: WelcomeError<LmdbStorageError<heed::Error>>) -> Self {
+        // For now, just wrap all WelcomeError as generic OpenMLS errors
+        Self::UnexpectedExtensionType
+    }
+}
+
+impl From<RemoveMembersError<LmdbStorageError<heed::Error>>> for Error {
+    fn from(_e: RemoveMembersError<LmdbStorageError<heed::Error>>) -> Self {
         // For now, just wrap all RemoveMembersError as generic OpenMLS errors
         Self::UnexpectedExtensionType
     }

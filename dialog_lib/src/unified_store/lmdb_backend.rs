@@ -15,6 +15,7 @@ pub struct LmdbBackend {
     mls_key_packages: Database<Str, heed::types::Bytes>,     // pubkey -> Vec<KeyPackage>
     mls_welcomes: Database<Str, heed::types::Bytes>,         // welcome_id -> (PublicKey, Welcome)
     mls_epoch_secrets: Database<Str, heed::types::Bytes>,    // (group_id, epoch) -> secret
+    mls_storage: Database<heed::types::Bytes, heed::types::Bytes>, // Generic MLS StorageProvider storage
 }
 
 impl LmdbBackend {
@@ -41,7 +42,7 @@ impl LmdbBackend {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(10 * 1024 * 1024 * 1024) // 10GB
-                .max_dbs(15) // Increased for MLS databases
+                .max_dbs(16) // Increased for MLS databases
                 .open(&db_dir)
                 .map_err(|e| UnifiedStoreError::Database(e.to_string()))?
         };
@@ -65,6 +66,8 @@ impl LmdbBackend {
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         let mls_epoch_secrets = env.create_database(&mut wtxn, Some("mls_epoch_secrets"))
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        let mls_storage = env.create_database(&mut wtxn, Some("mls_storage"))
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
         wtxn.commit()
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
@@ -78,6 +81,7 @@ impl LmdbBackend {
             mls_key_packages,
             mls_welcomes,
             mls_epoch_secrets,
+            mls_storage,
         })
     }
     
@@ -392,6 +396,50 @@ impl LmdbBackend {
         self.mls_epoch_secrets.get(&rtxn, &key)
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))
             .map(|opt| opt.map(|bytes| bytes.to_vec()))
+    }
+
+    // Generic MLS StorageProvider methods
+    
+    /// Store MLS storage provider data
+    pub fn store_mls_data(&self, key: &[u8], value: &[u8]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        self.mls_storage.put(&mut wtxn, key, value)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    /// Get MLS storage provider data
+    pub fn get_mls_data(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        match self.mls_storage.get(&rtxn, key) {
+            Ok(Some(value)) => Ok(Some(value.to_vec())),
+            Ok(None) => Ok(None),
+            Err(e) => Err(UnifiedStoreError::Database(e.to_string())),
+        }
+    }
+    
+    /// Delete MLS storage provider data
+    pub fn delete_mls_data(&self, key: &[u8]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        match self.mls_storage.delete(&mut wtxn, key) {
+            Ok(_) => {
+                wtxn.commit()
+                    .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+                Ok(())
+            }
+            Err(heed::Error::NotFound) => Ok(()), // Already deleted
+            Err(e) => Err(UnifiedStoreError::Database(e.to_string())),
+        }
     }
 }
 

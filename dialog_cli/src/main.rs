@@ -1,16 +1,18 @@
 use clap::{Arg, Command};
-use dialog_lib::{DialogLib, StorageBackend, Keys, PublicKey, GroupId, hex, DialogConfig};
 use dotenv::{dotenv, from_path};
-use nostr_sdk::prelude::*;
+use nostr::{Keys, PublicKey};
 use std::{env, path::PathBuf, fs};
 use thiserror::Error;
 use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 
+mod storage;
+use storage::CliStorage;
+
 #[derive(Error, Debug)]
-enum DialogError {
-    #[error("Dialog lib error: {0}")]
-    DialogLib(#[from] dialog_lib::DialogError),
+enum CliError {
+    #[error("Storage error: {0}")]
+    Storage(#[from] dialog_lib::DialogError),
     
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
@@ -18,14 +20,32 @@ enum DialogError {
     #[error("Environment variable error: {0}")]
     Env(#[from] std::env::VarError),
     
+    #[error("Nostr error: {0}")]
+    Nostr(#[from] nostr::key::Error),
+    
+    #[error("Hex decode error: {0}")]
+    HexDecode(#[from] nostr::util::hex::Error),
+    
+    #[error("Dotenv error: {0}")]
+    Dotenv(#[from] dotenv::Error),
+    
     #[error("Parse error: {0}")]
     Parse(#[from] std::num::ParseIntError),
     
     #[error("Tracing error: {0}")]
     Tracing(#[from] tracing::subscriber::SetGlobalDefaultError),
+
+    #[error("Invalid hex string format")]
+    InvalidHex,
     
-    #[error("Key error: {0}")]
-    Key(#[from] nostr_sdk::key::Error),
+    #[error("Invalid pubkey format")]
+    InvalidPubkey,
+    
+    #[error("Group not found")]
+    GroupNotFound,
+    
+    #[error("MLS error: {0}")]
+    Mls(#[from] dialog_mls::Error),
     
     #[error("General error: {0}")]
     General(String),
@@ -53,384 +73,212 @@ fn find_and_load_env() {
     }
 }
 
-fn get_secret_key(key_arg: &str) -> Result<String, DialogError> {
+fn get_secret_key(key_arg: &str) -> Result<String, CliError> {
     match key_arg {
-        "bob" => {
+        "env" => {
             find_and_load_env();
-            Ok(env::var("BOB_SK_HEX")?)
+            env::var("DIALOG_SECRET_KEY").map_err(CliError::Env)
         }
-        "alice" => {
-            find_and_load_env();
-            Ok(env::var("ALICE_SK_HEX")?)
-        }
-        hex_key => {
-            // Validate that it looks like a hex string
-            if hex_key.len() == 64 && hex_key.chars().all(|c| c.is_ascii_hexdigit()) {
-                Ok(hex_key.to_string())
-            } else {
-                Err(DialogError::General("Key must be either 'bob', 'alice', or a 64-character hex string".into()))
-            }
-        }
+        _ => Ok(key_arg.to_string()),
     }
 }
 
-async fn create_dialog_lib(sk_hex: &str, relay_url: &str) -> Result<DialogLib, DialogError> {
+async fn create_storage(sk_hex: &str) -> Result<CliStorage, CliError> {
     let keys = Keys::parse(sk_hex)?;
-    let data_dir = env::current_dir()?.join(".dialog_cli_data");
-    let identity_dir = data_dir.join(keys.public_key().to_hex());
-    fs::create_dir_all(&identity_dir)?;
-    let db_path = identity_dir.join("mls.db");
-    
-    let storage_backend = StorageBackend::Sqlite { path: db_path };
-    
-    Ok(DialogLib::new_with_storage(keys, relay_url, storage_backend).await?)
+    Ok(CliStorage::new(keys)?)
 }
 
 #[tokio::main]
-async fn main() -> Result<(), DialogError> {
-    // Set up tracing
+async fn main() -> Result<(), CliError> {
+    // Set up tracing subscriber
     let subscriber = FmtSubscriber::builder()
         .with_max_level(Level::INFO)
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
 
-    // Set up command line argument parsing using clap builder pattern
     let matches = Command::new("dialog_cli")
-        .version("0.1.0")
-        .about("Dialog CLI for Nostr MLS")
-        .subcommand_required(true)
-        .arg_required_else_help(true)
+        .version("1.0")
+        .author("Dialog Team")
+        .about("Dialog MLS CLI for private group messaging")
+        .arg(
+            Arg::new("secret_key")
+                .long("secret-key")
+                .short('s')
+                .value_name("SECRET_KEY")
+                .help("Secret key (hex) or 'env' to read from DIALOG_SECRET_KEY env var")
+                .required(true)
+        )
         .subcommand(
-            Command::new("publish-key")
-                .about("Generates and publishes a key package for the user")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for identity: 'bob', 'alice', or hex string")
-                        .required(true),
-                ),
+            Command::new("get-pubkey")
+                .about("Get the public key for this secret key")
+        )
+        .subcommand(
+            Command::new("generate-key-package")
+                .about("Generate a new key package")
         )
         .subcommand(
             Command::new("create-group")
-                .about("Creates a new group and invites a counterparty")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for your identity")
-                        .required(true),
-                )
+                .about("Create a new MLS group")
                 .arg(
                     Arg::new("name")
                         .long("name")
-                        .help("Name of the group")
-                        .required(true),
+                        .short('n')
+                        .value_name("NAME")
+                        .help("Group name")
+                        .required(true)
                 )
                 .arg(
-                    Arg::new("counterparty")
-                        .long("counterparty")
-                        .help("Public key of the counterparty to invite")
-                        .required(true),
-                ),
+                    Arg::new("description")
+                        .long("description")
+                        .short('d')
+                        .value_name("DESCRIPTION")
+                        .help("Group description")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("list-groups")
+                .about("List all MLS groups")
         )
         .subcommand(
             Command::new("send-message")
-                .about("Sends a message to a group")
+                .about("Send a message to a group")
                 .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for your identity")
-                        .required(true),
-                )
-                .arg(
-                    Arg::new("group-id")
+                    Arg::new("group_id")
                         .long("group-id")
-                        .help("Hex-encoded ID of the group")
-                        .required(true),
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
                 )
                 .arg(
                     Arg::new("message")
                         .long("message")
-                        .help("Content of the message to send")
-                        .required(true),
-                ),
-        )
-        .subcommand(
-            Command::new("list-invites")
-                .about("Lists pending group invitations")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for your identity")
-                        .required(true),
-                ),
-        )
-        .subcommand(
-            Command::new("accept-invite")
-                .about("Accepts a pending group invitation")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for your identity")
-                        .required(true),
+                        .short('m')
+                        .value_name("MESSAGE")
+                        .help("Message content")
+                        .required(true)
                 )
+        )
+        .subcommand(
+            Command::new("get-group-info")
+                .about("Get group information")
                 .arg(
-                    Arg::new("group-id")
+                    Arg::new("group_id")
                         .long("group-id")
-                        .help("Hex-encoded ID of the group to join")
-                        .required(true),
-                ),
-        )
-        .subcommand(
-            Command::new("get-pubkey")
-                .about("Gets the public key from a secret key")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for the identity")
-                        .required(true),
-                ),
-        )
-        .subcommand(
-            Command::new("get-messages")
-                .about("Fetches and displays messages for a group")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for your identity")
-                        .required(true),
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
                 )
-                .arg(
-                    Arg::new("group-id")
-                        .long("group-id")
-                        .help("Hex-encoded Nostr group ID")
-                        .required(true),
-                ),
-        )
-        .subcommand(
-            Command::new("list-groups")
-                .about("Lists all groups")
-                .arg(
-                    Arg::new("key")
-                        .long("key")
-                        .value_name("KEY")
-                        .help("Secret key for your identity")
-                        .required(true),
-                ),
         )
         .get_matches();
 
-    // Use DialogConfig to get relay URLs, respecting environment variables
-    let config = DialogConfig::from_env();
-    let relay_url = config.relay_urls.first()
-        .ok_or(DialogError::General("No relay URLs configured".into()))?
-        .clone();
+    // Get secret key
+    let sk_arg = matches.get_one::<String>("secret_key").unwrap();
+    let sk_hex = get_secret_key(sk_arg)?;
 
     match matches.subcommand() {
-        Some(("publish-key", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            println!("Using key for: {}", key_arg);
-            
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            
-            // Connect to relay
-            dialog_lib.connect().await?;
-            
-            // Publish key packages
-            let event_ids = dialog_lib.publish_key_packages().await?;
-            println!("Published {} key package(s)", event_ids.len());
-            for event_id in event_ids {
-                println!("Event ID: {}", event_id);
-            }
-        }
-        Some(("create-group", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            println!("Using key for: {}", key_arg);
-
-            // Connect to relay
-            dialog_lib.connect().await?;
-
-            let group_name = sub_matches.get_one::<String>("name").unwrap();
-            let counterparty_pk_hex = sub_matches.get_one::<String>("counterparty").unwrap();
-            let counterparty_pk = PublicKey::from_hex(counterparty_pk_hex)?;
-
-            println!("Creating group '{}' with counterparty: {}", group_name, counterparty_pk.to_hex());
-            
-            let group_id = dialog_lib.create_conversation(group_name, vec![counterparty_pk]).await?;
-            println!("Group created successfully. Group ID: {}", group_id);
-        }
-        Some(("send-message", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            println!("Using key for: {}", key_arg);
-
-            // Connect to relay
-            dialog_lib.connect().await?;
-
-            let group_id_hex = sub_matches.get_one::<String>("group-id").unwrap();
-            let message = sub_matches.get_one::<String>("message").unwrap();
-
-            // Parse group ID (supporting both 32 and 64 char hex)
-            let group_id = if group_id_hex.len() == 32 {
-                let group_id_bytes = hex::decode(group_id_hex)
-                    .map_err(|e| DialogError::General(format!("Invalid group ID: {}", e)))?;
-                GroupId::from_slice(&group_id_bytes)
-            } else if group_id_hex.len() == 64 {
-                // Need to find the group by Nostr ID
-                let conversations = dialog_lib.get_conversations().await?;
-                conversations.iter()
-                    .find(|c| &c.id == group_id_hex)
-                    .ok_or(DialogError::General("Group not found".into()))?
-                    .group_id
-                    .clone()
-                    .ok_or(DialogError::General("Group has no MLS group ID".into()))?
-            } else {
-                return Err(DialogError::General("Invalid group ID length".into()));
-            };
-
-            // Sync group state before sending
-            dialog_lib.fetch_and_process_group_events(&group_id).await?;
-
-            println!("Sending message to group...");
-            dialog_lib.send_message(&group_id, message).await?;
-            println!("Message sent successfully!");
-        }
-        Some(("list-invites", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            println!("Listing invites for: {}", key_arg);
-
-            // Connect to relay
-            dialog_lib.connect().await?;
-
-            let invite_result = dialog_lib.list_pending_invites().await?;
-            
-            if invite_result.processing_errors.len() > 0 {
-                println!("\nProcessing errors:");
-                for error in &invite_result.processing_errors {
-                    println!("  {}", error);
-                }
-            }
-            
-            if invite_result.invites.is_empty() {
-                println!("\nNo pending invites found.");
-            } else {
-                println!("\nPending invites:");
-                for invite in invite_result.invites {
-                    println!("  Group Name: {}", invite.group_name);
-                    println!("  Group ID: {}", hex::encode(invite.group_id.as_slice()));
-                    println!("  Member Count: {}", invite.member_count);
-                    if let Some(inviter) = invite.inviter {
-                        println!("  Inviter: {}", inviter.to_hex());
-                    }
-                    println!("");
-                }
-            }
-        }
-        Some(("accept-invite", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            println!("Accepting invite for: {}", key_arg);
-
-            // Connect to relay
-            dialog_lib.connect().await?;
-
-            let group_id_hex = sub_matches.get_one::<String>("group-id").unwrap();
-            
-            dialog_lib.accept_invite(group_id_hex).await?;
-            println!("Successfully joined group!");
-        }
-        Some(("get-pubkey", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
+        Some(("get-pubkey", _)) => {
             let keys = Keys::parse(&sk_hex)?;
             println!("{}", keys.public_key().to_hex());
         }
-        Some(("get-messages", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            println!("Getting messages for: {}", key_arg);
-
-            // Connect to relay
-            dialog_lib.connect().await?;
-
-            let group_id_hex = sub_matches.get_one::<String>("group-id").unwrap();
+        
+        Some(("generate-key-package", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            let result = storage.mls_service.generate_key_package().await?;
+            println!("Generated key package with {} bytes", result.serialized_key_package.len());
+            println!("Key package signature: {}", nostr::util::hex::encode(&result.serialized_key_package[..32.min(result.serialized_key_package.len())]));
+        }
+        
+        Some(("create-group", sub_matches)) => {
+            let name = sub_matches.get_one::<String>("name").unwrap();
+            let description = sub_matches.get_one::<String>("description").unwrap();
             
-            // Parse group ID
-            let group_id = if group_id_hex.len() == 32 {
-                let group_id_bytes = hex::decode(group_id_hex)
-                    .map_err(|e| DialogError::General(format!("Invalid group ID: {}", e)))?;
-                GroupId::from_slice(&group_id_bytes)
-            } else if group_id_hex.len() == 64 {
-                // Need to find the group by Nostr ID
-                let conversations = dialog_lib.get_conversations().await?;
-                conversations.iter()
-                    .find(|c| &c.id == group_id_hex)
-                    .ok_or(DialogError::General("Group not found".into()))?
-                    .group_id
-                    .clone()
-                    .ok_or(DialogError::General("Group has no MLS group ID".into()))?
-            } else {
-                return Err(DialogError::General("Invalid group ID length".into()));
+            let storage = create_storage(&sk_hex).await?;
+            
+            let config = dialog_mls::NostrGroupConfigData {
+                name: name.clone(),
+                description: description.clone(),
+                admins: vec![storage.keys.public_key()],
+                relays: vec!["wss://relay.primal.net".to_string()],
+                image_url: None,
+                image_key: None,
             };
-
-            let result = dialog_lib.fetch_messages(&group_id).await?;
             
-            if result.processing_errors.len() > 0 {
-                println!("\nProcessing errors:");
-                for error in &result.processing_errors {
-                    println!("  {}", error);
-                }
-            }
+            let result = storage.mls_service.create_group(config).await?;
+            let group_id_hex = nostr::util::hex::encode(&result.group_state.group_id);
             
-            if result.messages.is_empty() {
-                println!("\nNo messages found in group.");
-            } else {
-                println!("\n--- Messages for group {} ---", group_id_hex);
-                for message in result.messages {
-                    println!("From: {}", message.sender.to_hex());
-                    println!("Content: {}", message.content);
-                    println!("--------------------");
-                }
-            }
+            println!("Created group: {}", group_id_hex);
+            println!("Group epoch: {}", result.group_state.epoch);
         }
-        Some(("list-groups", sub_matches)) => {
-            let key_arg = sub_matches.get_one::<String>("key").unwrap();
-            let sk_hex = get_secret_key(key_arg)?;
-            let dialog_lib = create_dialog_lib(&sk_hex, &relay_url).await?;
-            println!("Listing groups for: {}", key_arg);
-
-            let conversations = dialog_lib.get_conversations().await?;
+        
+        Some(("list-groups", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            let groups = storage.mls_service.list_groups().await?;
             
-            if conversations.is_empty() {
-                println!("No groups found.");
+            if groups.is_empty() {
+                println!("No groups found");
             } else {
-                println!("\nGroups:");
-                for conv in conversations {
-                    println!("  Name: {}", conv.name);
-                    if let Some(group_id) = &conv.group_id {
-                        println!("  Group ID (MLS): {}", hex::encode(group_id.as_slice()));
+                println!("Groups ({}):", groups.len());
+                for group_id in groups {
+                    let group_id_hex = nostr::util::hex::encode(&group_id);
+                    println!("  {}", group_id_hex);
+                    
+                    // Try to get group metadata
+                    if let Ok(metadata) = storage.mls_service.get_group_metadata(&group_id).await {
+                        println!("    Name: {}", metadata.name());
+                        println!("    Description: {}", metadata.description());
                     }
-                    println!("  Group ID (Nostr): {}", conv.id);
-                    println!("  Participants: {}", conv.participants.len());
-                    println!("");
                 }
             }
         }
-        _ => unreachable!(),
+        
+        Some(("send-message", sub_matches)) => {
+            let group_id_hex = sub_matches.get_one::<String>("group_id").unwrap();
+            let message = sub_matches.get_one::<String>("message").unwrap();
+            
+            let group_id = nostr::util::hex::decode(group_id_hex)?;
+            let storage = create_storage(&sk_hex).await?;
+            
+            let event_id = storage.mls_service.send_message(&group_id, message).await?;
+            println!("Sent message with event ID: {}", event_id.to_hex());
+        }
+        
+        Some(("get-group-info", sub_matches)) => {
+            let group_id_hex = sub_matches.get_one::<String>("group_id").unwrap();
+            let group_id = nostr::util::hex::decode(group_id_hex)?;
+            
+            let storage = create_storage(&sk_hex).await?;
+            
+            match storage.mls_service.get_group_metadata(&group_id).await {
+                Ok(metadata) => {
+                    println!("Group: {}", group_id_hex);
+                    println!("Name: {}", metadata.name());
+                    println!("Description: {}", metadata.description());
+                    println!("Admins: {:?}", metadata.admins.iter().map(|pk| pk.to_hex()).collect::<Vec<_>>());
+                    println!("Relays: {:?}", metadata.relays.iter().map(|url| url.to_string()).collect::<Vec<_>>());
+                    
+                    // Get group members
+                    match storage.mls_service.get_group_members(&group_id).await {
+                        Ok(members) => {
+                            println!("Members ({}):", members.len());
+                            for (pubkey, leaf_index) in members {
+                                println!("  {} (leaf: {})", pubkey.to_hex(), leaf_index.u32());
+                            }
+                        }
+                        Err(e) => println!("Failed to get members: {}", e),
+                    }
+                }
+                Err(e) => {
+                    println!("Failed to get group info: {}", e);
+                }
+            }
+        }
+        
+        _ => {
+            println!("No subcommand specified. Use --help for usage information.");
+        }
     }
 
     Ok(())

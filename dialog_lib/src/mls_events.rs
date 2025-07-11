@@ -65,7 +65,7 @@ pub struct MlsEpochSecretEvent {
 
 /// Helper functions to create MLS events
 impl MlsGroupStateEvent {
-    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::Error> {
+    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::builder::Error> {
         let group_id_hex = hex::encode(&self.group_id);
         let content = nostr::base64::engine::general_purpose::STANDARD.encode(&self.group_id);
         
@@ -83,7 +83,7 @@ impl MlsGroupStateEvent {
 }
 
 impl MlsKeyPackageEvent {
-    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::Error> {
+    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::builder::Error> {
         let kp_hash = Self::compute_hash(&self.key_package);
         let content = nostr::base64::engine::general_purpose::STANDARD.encode(&self.key_package);
         
@@ -107,7 +107,7 @@ impl MlsKeyPackageEvent {
 }
 
 impl MlsWelcomeEvent {
-    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::Error> {
+    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::builder::Error> {
         let welcome_id = Self::compute_hash(&self.welcome);
         let content = nostr::base64::engine::general_purpose::STANDARD.encode(&self.welcome);
         let group_id_hex = hex::encode(&self.group_id);
@@ -132,7 +132,7 @@ impl MlsWelcomeEvent {
 }
 
 impl MlsEpochSecretEvent {
-    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::Error> {
+    pub fn to_event(&self, keys: &Keys) -> Result<Event, nostr::event::builder::Error> {
         let group_id_hex = hex::encode(&self.group_id);
         let epoch_secret_id = format!("{}-{}", group_id_hex, self.epoch);
         let content = nostr::base64::engine::general_purpose::STANDARD.encode(&self.secret);
@@ -162,14 +162,16 @@ pub fn extract_mls_group_state(event: &Event) -> Option<MlsGroupStateEvent> {
     let epoch = event.tags
         .iter()
         .find(|tag| tag.kind() == TagKind::Custom("mls_epoch".into()))
-        .and_then(|tag| tag.content().parse().ok())?;
+        .and_then(|tag| tag.content())
+        .and_then(|s| s.parse().ok())?;
         
     // Find group type tag    
     let group_type = event.tags
         .iter()
         .find(|tag| tag.kind() == TagKind::Custom("mls_group_type".into()))
-        .map(|tag| tag.content().to_string())
-        .ok_or("mls_group_type tag not found")?;
+        .and_then(|tag| tag.content())
+        .map(|s| s.to_string())
+        .ok_or("mls_group_type tag not found").ok()?;
     
     Some(MlsGroupStateEvent {
         group_id,
@@ -190,8 +192,9 @@ pub fn extract_mls_key_package(event: &Event) -> Option<MlsKeyPackageEvent> {
     let credential_type = event.tags
         .iter()
         .find(|tag| tag.kind() == TagKind::Custom("credential_type".into()))
-        .map(|tag| tag.content().to_string())
-        .ok_or("credential_type tag not found")?;
+        .and_then(|tag| tag.content())
+        .map(|s| s.to_string())
+        .ok_or("credential_type tag not found").ok()?;
     
     Some(MlsKeyPackageEvent {
         key_package,
@@ -212,8 +215,7 @@ pub fn extract_mls_welcome(event: &Event) -> Option<MlsWelcomeEvent> {
     let group_id_hex = event.tags
         .iter()
         .find(|tag| tag.kind() == TagKind::Custom("group_id".into()))
-        .map(|tag| tag.content())
-        .ok_or("group_id tag not found")?;
+        .and_then(|tag| tag.content())?;
     let group_id = hex::decode(group_id_hex).ok()?;
     
     Some(MlsWelcomeEvent {
@@ -234,15 +236,15 @@ pub fn extract_mls_epoch_secret(event: &Event) -> Option<MlsEpochSecretEvent> {
     let group_id_hex = event.tags
         .iter()
         .find(|tag| tag.kind() == TagKind::Custom("group_id".into()))
-        .map(|tag| tag.content())
-        .ok_or("group_id tag not found")?;
+        .and_then(|tag| tag.content())?;
     let group_id = hex::decode(group_id_hex).ok()?;
     
     // Find epoch tag
     let epoch = event.tags
         .iter()
         .find(|tag| tag.kind() == TagKind::Custom("epoch".into()))
-        .and_then(|tag| tag.content().parse().ok())?;
+        .and_then(|tag| tag.content())
+        .and_then(|s| s.parse().ok())?;
     
     Some(MlsEpochSecretEvent {
         group_id,

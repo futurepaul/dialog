@@ -18,3 +18,6 @@ pub const REQUIRED_EXTENSIONS: [ExtensionType; 4] = [
     ExtensionType::RatchetTree,
     ExtensionType::Unknown(NOSTR_GROUP_DATA_EXTENSION_TYPE),
 ];
+
+/// Dialog MLS storage version - used for OpenMLS StorageProvider compatibility
+pub const DIALOG_STORAGE_VERSION: u16 = 1;

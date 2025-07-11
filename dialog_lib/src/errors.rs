@@ -43,6 +43,9 @@ pub enum DialogError {
     
     #[error("Unified store error: {0}")]
     UnifiedStore(#[from] crate::unified_store::UnifiedStoreError),
+    
+    #[error("Event builder error: {0}")]
+    EventBuilder(#[from] nostr::event::builder::Error),
 }
 
 pub type Result<T> = std::result::Result<T, DialogError>;

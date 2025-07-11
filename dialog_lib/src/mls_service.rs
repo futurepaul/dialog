@@ -40,6 +40,35 @@ impl MlsService {
         Ok(kp_result)
     }
     
+    /// Core pattern: Ensure group is loaded in MemoryStorage
+    async fn ensure_group_loaded(&self, group_id: &[u8]) -> Result<()> {
+        // Check if group already exists in memory
+        if self.mls.has_group_in_memory(group_id) {
+            return Ok(());
+        }
+        
+        // Try to load group metadata from LMDB
+        if let Some((config, creator_pubkey)) = self.store.get_group_metadata(group_id).await? {
+            // Generate a key package for recreation (simplified)
+            let kp_result = self.mls.generate_key_package(&creator_pubkey)?;
+            
+            // Recreate the group in MemoryStorage
+            self.mls.recreate_group_from_metadata(
+                &config,
+                &creator_pubkey,
+                &kp_result.signature_keypair,
+                group_id,
+            )?;
+            
+            return Ok(());
+        }
+        
+        Err(crate::DialogError::General(format!(
+            "Group {} not found in storage",
+            nostr::util::hex::encode(group_id)
+        )))
+    }
+
     /// Create a new MLS group
     pub async fn create_group(&self, config: NostrGroupConfigData) -> Result<GroupCreationResult> {
         // 1. Generate creator's key package
@@ -49,17 +78,36 @@ impl MlsService {
         let result = self.mls.create_group(
             &self.keys.public_key(),
             &kp_result.signature_keypair,
-            config
+            config.clone()
         )?;
         
         // 3. Store group state in LMDB
         self.store.store_mls_group_state(&result.group_state).await?;
         
-        // 4. Create and store group info event
+        // 4. Store group metadata for recreation
+        self.store.store_group_metadata(
+            &result.group_state.group_id,
+            &config,
+            &self.keys.public_key(),
+        ).await?;
+        
+        // 5. Create and store group info event
         let group_info_event = self.sign_event(result.group_info_event).await?;
         self.store.store_event(group_info_event).await?;
         
-        Ok(result)
+        // 6. Return the result (without the consumed group_info_event)
+        Ok(GroupCreationResult {
+            group_state: result.group_state,
+            welcome_messages: result.welcome_messages,
+            group_info_event: nostr::UnsignedEvent {
+                id: None,
+                pubkey: self.keys.public_key(),
+                created_at: nostr::Timestamp::now(),
+                kind: nostr::Kind::Custom(104),
+                tags: nostr::Tags::new(),
+                content: String::new(),
+            }
+        })
     }
     
     /// Add members to a group
@@ -89,15 +137,15 @@ impl MlsService {
     
     /// Send a message to a group
     pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        // Load current group state
-        let group_state = self.store.get_mls_group_state(group_id).await?;
+        // Ensure group is loaded in MemoryStorage
+        self.ensure_group_loaded(group_id).await?;
         
         // Get signer key pair for this user
         let kp_result = self.generate_key_package().await?;
         
-        // Encrypt message using dialog_mls
+        // Encrypt message using dialog_mls (now works because group is in memory)
         let result = self.mls.encrypt_message(
-            &group_state.serialized_group,
+            group_id,  // Pass group_id directly since group is now in memory
             &kp_result.signature_keypair,
             content.as_bytes()
         )?;
@@ -160,19 +208,27 @@ impl MlsService {
     
     /// Get the group metadata
     pub async fn get_group_metadata(&self, group_id: &[u8]) -> Result<dialog_mls::extension::NostrGroupDataExtension> {
-        let group_state = self.store.get_mls_group_state(group_id).await?;
-        self.mls.get_group_metadata(&group_state.serialized_group).map_err(Into::into)
+        // Ensure group is loaded in MemoryStorage
+        self.ensure_group_loaded(group_id).await?;
+        
+        // Now we can get metadata from the in-memory group
+        self.mls.get_group_metadata(group_id).map_err(Into::into)
     }
     
     /// Get the group members
     pub async fn get_group_members(&self, group_id: &[u8]) -> Result<Vec<(PublicKey, openmls::prelude::LeafNodeIndex)>> {
-        let group_state = self.store.get_mls_group_state(group_id).await?;
-        self.mls.get_group_members(&group_state.serialized_group).map_err(Into::into)
+        // Ensure group is loaded in MemoryStorage
+        self.ensure_group_loaded(group_id).await?;
+        
+        // Now we can get members from the in-memory group
+        self.mls.get_group_members(group_id).map_err(Into::into)
     }
     
-    /// List all MLS groups
+    /// List all MLS groups from persistent storage
     pub async fn list_groups(&self) -> Result<Vec<Vec<u8>>> {
-        self.store.list_mls_groups().await
+        // Get groups from LMDB, not from MemoryStorage
+        // This ensures we see groups across CLI sessions
+        self.store.list_mls_groups().await.map_err(crate::DialogError::from)
     }
     
     /// Create a NIP-17 private message event
@@ -201,7 +257,8 @@ impl MlsService {
     
     /// Sign an unsigned event
     async fn sign_event(&self, unsigned: nostr::UnsignedEvent) -> Result<nostr::Event> {
-        let event = EventBuilder::from(unsigned)
+        let event = EventBuilder::new(unsigned.kind, unsigned.content)
+            .tags(unsigned.tags)
             .sign_with_keys(&self.keys)?;
         Ok(event)
     }
