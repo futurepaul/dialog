@@ -231,7 +231,7 @@ impl UnifiedEventStore {
     // MLS-specific storage methods
     
     pub async fn store_mls_group(&self, group_id: &[u8], epoch: u64) -> Result<()> {
-        use crate::mls_events::{MlsGroupStateEvent, KIND_MLS_GROUP_STATE};
+        use crate::mls_events::MlsGroupStateEvent;
         
         let event_data = MlsGroupStateEvent {
             group_id: group_id.to_vec(),
@@ -257,7 +257,7 @@ impl UnifiedEventStore {
     }
     
     pub async fn store_key_package(&self, kp: &[u8], expiry: Timestamp) -> Result<()> {
-        use crate::mls_events::{MlsKeyPackageEvent, KIND_MLS_KEY_PACKAGE};
+        use crate::mls_events::MlsKeyPackageEvent;
         
         let event_data = MlsKeyPackageEvent {
             key_package: kp.to_vec(),
@@ -328,7 +328,7 @@ impl UnifiedEventStore {
     }
     
     pub async fn store_pending_welcome(&self, welcome: &[u8], from: PublicKey) -> Result<()> {
-        use crate::mls_events::{MlsWelcomeEvent, KIND_MLS_WELCOME};
+        use crate::mls_events::MlsWelcomeEvent;
         use nostr::hashes::{Hash, sha256::Hash as Sha256};
         
         let welcome_id = hex::encode(Sha256::hash(welcome).as_byte_array());
@@ -358,7 +358,7 @@ impl UnifiedEventStore {
     }
     
     pub async fn store_epoch_secret(&self, group_id: &[u8], epoch: u64, secret: &[u8]) -> Result<()> {
-        use crate::mls_events::{MlsEpochSecretEvent, KIND_MLS_EPOCH_SECRETS};
+        use crate::mls_events::MlsEpochSecretEvent;
         
         let event_data = MlsEpochSecretEvent {
             group_id: group_id.to_vec(),

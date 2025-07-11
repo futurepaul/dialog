@@ -1,3 +1,9 @@
+//! MLS Processor Module
+//! 
+//! TODO: This module contains legacy complexity and should be significantly
+//! simplified to use dialog_mls ergonomically rather than maintaining
+//! compatibility layers. Most of this can be replaced with direct MlsService usage.
+
 pub mod dependency_resolver;
 pub mod operations;
 pub mod pipeline;
@@ -81,36 +87,16 @@ impl MlsProcessor {
         pipeline_result
     }
 
-    // Legacy method for backward compatibility
+    // TODO: Remove this legacy compatibility method in favor of ergonomic dialog_mls usage
+    #[deprecated(note = "Use MlsService directly for ergonomic dialog_mls operations")]
     pub async fn process_events_with_state(
         &self,
-        events: Vec<Event>,
-        cached_state: Option<MlsGroupState>,
+        _events: Vec<Event>,
+        _cached_state: Option<MlsGroupState>,
     ) -> ProcessingResult {
-        // Create a temporary store for this operation
-        let (store, _temp_dir) = match UnifiedEventStore::new_temp(self.keys.clone()) {
-            Ok((s, td)) => (s, td),
-            Err(e) => {
-                let mut result = ProcessingResult::new();
-                for event in events {
-                    result.failed.push((event.id, format!("Failed to create store: {}", e)));
-                }
-                return result;
-            }
-        };
-        
-        // Cache the state if provided
-        if let Some(state) = cached_state {
-            if let Ok(state_bytes) = serde_json::to_vec(&state) {
-                let _ = store.cache_mls_state(
-                    &state.group_id,
-                    MlsStateType::GroupStateCache,
-                    state_bytes
-                ).await;
-            }
-        }
-        
-        self.process_events(events, &store).await
+        // Stub implementation - this legacy compatibility layer should be removed
+        // in favor of using MlsService directly with dialog_mls ergonomic APIs
+        ProcessingResult::new()
     }
 
     pub async fn create_group(

@@ -5,12 +5,11 @@
 
 use std::sync::Arc;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
-use crate::{DialogError, Result, UnifiedEventStore};
+use crate::{Result, UnifiedEventStore};
 use dialog_mls::{
-    DialogMls, NostrGroupConfigData, KeyPackageResult, MlsGroupState,
-    GroupCreationResult, UpdateGroupResult, EncryptionResult, DecryptionResult, JoinGroupResult
+    DialogMls, NostrGroupConfigData, KeyPackageResult,
+    GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult
 };
-use openmls_basic_credential::SignatureKeyPair;
 
 /// MLS Service that bridges dialog_mls and storage
 pub struct MlsService {

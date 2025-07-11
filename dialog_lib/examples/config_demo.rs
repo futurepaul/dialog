@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Library created with custom relay URL");
 
     // Example 4: Using specific keys
-    let keys = nostr_mls::prelude::Keys::generate();
+    let keys = nostr::Keys::generate();
     let lib_keys = DialogLib::new_with_keys(keys).await?;
     println!("Library created with specific keys");
 

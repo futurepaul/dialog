@@ -33,7 +33,7 @@ pub use nostr::nips::nip19::ToBech32;
 // Re-export hex utilities
 pub use hex;
 
-use std::sync::Arc;
+// use std::sync::Arc; // Temporarily not needed
 
 /// Main interface for the dialog library
 #[derive(Debug)]

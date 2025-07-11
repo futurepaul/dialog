@@ -5,7 +5,6 @@
 
 use nostr_sdk::prelude::*;
 use serde::{Serialize, Deserialize};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::unified_store::{UnifiedEventStore, DecryptedMessage};
