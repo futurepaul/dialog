@@ -18,6 +18,7 @@ clap = { workspace = true }
 dotenv = { workspace = true }
 hex = "0.4.3"
 home = "0.5.11"
+tar = "0.4"
 
 [dev-dependencies]
 assert_cmd = "2.0"

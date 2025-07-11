@@ -2,13 +2,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use home::home_dir;
 use nostr::{PublicKey, Keys};
+use nostr_sdk::prelude::*;
 use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError};
 use dialog_lib::mls_service::MlsService;
+use dialog_lib::types::ConnectionStatus;
 
 pub struct CliStorage {
     pub store: Arc<UnifiedEventStore>,
     pub mls_service: MlsService,
     pub keys: Keys,
+    pub client: Client,
+    pub relay_url: String,
+    pub connection_status: ConnectionStatus,
     storage_path: PathBuf,
 }
 
@@ -28,10 +33,16 @@ impl CliStorage {
         // Create MlsService wrapping the store
         let mls_service = MlsService::new(store.clone(), keys.clone());
         
+        // Create Nostr client
+        let client = Client::new(keys.clone());
+        
         Ok(Self {
             store,
             mls_service,
             keys,
+            client,
+            relay_url: "wss://relay.primal.net".to_string(),
+            connection_status: ConnectionStatus::Disconnected,
             storage_path,
         })
     }
@@ -41,7 +52,7 @@ impl CliStorage {
     }
 }
 
-fn get_user_storage_path(pubkey: &PublicKey) -> DialogResult<PathBuf> {
+pub fn get_user_storage_path(pubkey: &PublicKey) -> DialogResult<PathBuf> {
     let home = home_dir().ok_or_else(|| DialogError::General("Could not find home directory".into()))?;
     let pubkey_hex = pubkey.to_hex();
     Ok(home.join(".dialog").join(pubkey_hex))

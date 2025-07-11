@@ -1,13 +1,16 @@
 use clap::{Arg, Command};
 use dotenv::{dotenv, from_path};
-use nostr::{Keys, PublicKey};
-use std::{env, path::PathBuf, fs};
+use nostr::Keys;
+use std::{env, path::PathBuf};
 use thiserror::Error;
 use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 
 mod storage;
 use storage::CliStorage;
+
+mod commands;
+use commands::{database, connection, identity, contact, group};
 
 #[derive(Error, Debug)]
 enum CliError {
@@ -22,6 +25,7 @@ enum CliError {
     
     #[error("Nostr error: {0}")]
     Nostr(#[from] nostr::key::Error),
+    
     
     #[error("Hex decode error: {0}")]
     HexDecode(#[from] nostr::util::hex::Error),
@@ -106,12 +110,214 @@ async fn main() -> Result<(), CliError> {
                 .short('s')
                 .value_name("SECRET_KEY")
                 .help("Secret key (hex) or 'env' to read from DIALOG_SECRET_KEY env var")
-                .required(true)
+                .required(false)
+        )
+        // Database management commands
+        .subcommand(
+            Command::new("wipe-db")
+                .about("Wipe the database (delete all data)")
+                .arg(
+                    Arg::new("confirm")
+                        .long("confirm")
+                        .help("Confirm database deletion")
+                        .action(clap::ArgAction::SetTrue)
+                )
+        )
+        .subcommand(
+            Command::new("db-info")
+                .about("Display database information and statistics")
+        )
+        .subcommand(
+            Command::new("export-db")
+                .about("Export database to a file")
+                .arg(
+                    Arg::new("output")
+                        .long("output")
+                        .short('o')
+                        .value_name("FILE")
+                        .help("Output file path")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("import-db")
+                .about("Import database from a file")
+                .arg(
+                    Arg::new("input")
+                        .long("input")
+                        .short('i')
+                        .value_name("FILE")
+                        .help("Input file path")
+                        .required(true)
+                )
+        )
+        // Connection management commands
+        .subcommand(
+            Command::new("connect")
+                .about("Connect to a relay")
+                .arg(
+                    Arg::new("relay")
+                        .long("relay")
+                        .short('r')
+                        .value_name("URL")
+                        .help("Relay URL (default: wss://relay.primal.net)")
+                )
+        )
+        .subcommand(
+            Command::new("disconnect")
+                .about("Disconnect from all relays")
+        )
+        .subcommand(
+            Command::new("status")
+                .about("Show connection status")
+        )
+        // Identity & Profile Management
+        .subcommand(
+            Command::new("generate-keys")
+                .about("Generate new keys (creates new identity)")
+                .arg(
+                    Arg::new("output")
+                        .long("output")
+                        .short('o')
+                        .value_name("FILE")
+                        .help("Output file path for keys")
+                )
         )
         .subcommand(
             Command::new("get-pubkey")
                 .about("Get the public key for this secret key")
         )
+        .subcommand(
+            Command::new("publish-keypackages")
+                .about("Generate and publish key packages")
+                .arg(
+                    Arg::new("count")
+                        .long("count")
+                        .short('c')
+                        .value_name("COUNT")
+                        .help("Number of key packages to publish (default: 10)")
+                        .value_parser(clap::value_parser!(u32))
+                )
+        )
+        .subcommand(
+            Command::new("list-keypackages")
+                .about("List published key packages")
+                .arg(
+                    Arg::new("mine")
+                        .long("mine")
+                        .help("List only my key packages")
+                        .action(clap::ArgAction::SetTrue)
+                )
+                .arg(
+                    Arg::new("pubkey")
+                        .long("pubkey")
+                        .value_name("PUBKEY")
+                        .help("List key packages for specific pubkey")
+                )
+        )
+        .subcommand(
+            Command::new("refresh-keypackages")
+                .about("Refresh key packages")
+        )
+        .subcommand(
+            Command::new("publish-profile")
+                .about("Publish profile")
+                .arg(
+                    Arg::new("name")
+                        .long("name")
+                        .value_name("NAME")
+                        .help("Profile name")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("about")
+                        .long("about")
+                        .value_name("ABOUT")
+                        .help("Profile description")
+                )
+                .arg(
+                    Arg::new("picture")
+                        .long("picture")
+                        .value_name("URL")
+                        .help("Profile picture URL")
+                )
+        )
+        .subcommand(
+            Command::new("get-profile")
+                .about("Get profile")
+                .arg(
+                    Arg::new("pubkey")
+                        .long("pubkey")
+                        .value_name("PUBKEY")
+                        .help("Public key (default: own profile)")
+                )
+        )
+        .subcommand(
+            Command::new("update-profile")
+                .about("Update profile")
+                .arg(
+                    Arg::new("name")
+                        .long("name")
+                        .value_name("NAME")
+                        .help("New profile name")
+                )
+                .arg(
+                    Arg::new("about")
+                        .long("about")
+                        .value_name("ABOUT")
+                        .help("New profile description")
+                )
+                .arg(
+                    Arg::new("picture")
+                        .long("picture")
+                        .value_name("URL")
+                        .help("New profile picture URL")
+                )
+        )
+        // Contact Management
+        .subcommand(
+            Command::new("add-contact")
+                .about("Add contact")
+                .arg(
+                    Arg::new("pubkey")
+                        .long("pubkey")
+                        .value_name("PUBKEY")
+                        .help("Public key of contact")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("fetch_profile")
+                        .long("fetch-profile")
+                        .help("Fetch profile information")
+                        .action(clap::ArgAction::SetTrue)
+                )
+        )
+        .subcommand(
+            Command::new("list-contacts")
+                .about("List contacts")
+                .arg(
+                    Arg::new("with_profiles")
+                        .long("with-profiles")
+                        .help("Include profile information")
+                        .action(clap::ArgAction::SetTrue)
+                )
+        )
+        .subcommand(
+            Command::new("remove-contact")
+                .about("Remove contact")
+                .arg(
+                    Arg::new("pubkey")
+                        .long("pubkey")
+                        .value_name("PUBKEY")
+                        .help("Public key of contact to remove")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("sync-contacts")
+                .about("Sync contacts (fetch latest profiles)")
+        )
+        // Existing commands
         .subcommand(
             Command::new("generate-key-package")
                 .about("Generate a new key package")
@@ -133,6 +339,90 @@ async fn main() -> Result<(), CliError> {
                         .short('d')
                         .value_name("DESCRIPTION")
                         .help("Group description")
+                )
+                .arg(
+                    Arg::new("members")
+                        .long("members")
+                        .value_name("PUBKEY1,PUBKEY2,...")
+                        .help("Comma-separated list of member public keys")
+                )
+                .arg(
+                    Arg::new("from_contacts")
+                        .long("from-contacts")
+                        .help("Create group with all contacts as members")
+                        .action(clap::ArgAction::SetTrue)
+                )
+        )
+        .subcommand(
+            Command::new("list-groups-verbose")
+                .about("List all groups with detailed information")
+        )
+        .subcommand(
+            Command::new("group-members")
+                .about("Get group members")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("leave-group")
+                .about("Leave group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("delete-group")
+                .about("Delete group (admin only)")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("add-members")
+                .about("Add members to group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("members")
+                        .long("members")
+                        .value_name("PUBKEY1,PUBKEY2,...")
+                        .help("Comma-separated list of member public keys")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("remove-member")
+                .about("Remove member from group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("member")
+                        .long("member")
+                        .value_name("PUBKEY")
+                        .help("Member public key")
                         .required(true)
                 )
         )
@@ -174,15 +464,177 @@ async fn main() -> Result<(), CliError> {
         )
         .get_matches();
 
-    // Get secret key
-    let sk_arg = matches.get_one::<String>("secret_key").unwrap();
+    match matches.subcommand() {
+        // Commands that don't need secret key
+        Some(("generate-keys", sub_matches)) => {
+            let output = sub_matches.get_one::<String>("output").map(|s| s.as_str());
+            identity::generate_keys(output)?;
+            return Ok(());
+        }
+        
+        _ => {} // Continue with other commands that need secret key
+    }
+    
+    // Get secret key for commands that need it
+    let sk_arg = matches.get_one::<String>("secret_key")
+        .ok_or_else(|| CliError::General("Secret key required for this command. Use --secret-key or set DIALOG_SECRET_KEY".to_string()))?;
     let sk_hex = get_secret_key(sk_arg)?;
 
     match matches.subcommand() {
-        Some(("get-pubkey", _)) => {
-            let keys = Keys::parse(&sk_hex)?;
-            println!("{}", keys.public_key().to_hex());
+        // Database management commands
+        Some(("wipe-db", sub_matches)) => {
+            let confirm = sub_matches.get_flag("confirm");
+            let storage = create_storage(&sk_hex).await?;
+            database::wipe_db(&storage, confirm).await?;
         }
+        
+        Some(("db-info", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            database::db_info(&storage).await?;
+        }
+        
+        Some(("export-db", sub_matches)) => {
+            let output = sub_matches.get_one::<String>("output").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            database::export_db(&storage, output).await?;
+        }
+        
+        Some(("import-db", sub_matches)) => {
+            let input = sub_matches.get_one::<String>("input").unwrap();
+            let keys = Keys::parse(&sk_hex)?;
+            let storage_path = storage::get_user_storage_path(&keys.public_key())?;
+            database::import_db(&storage_path, input).await?;
+            println!("Note: Restart the CLI to use the imported database");
+        }
+        
+        // Connection management commands
+        Some(("connect", sub_matches)) => {
+            let relay_url = sub_matches.get_one::<String>("relay").cloned();
+            let mut storage = create_storage(&sk_hex).await?;
+            connection::connect(&mut storage, relay_url).await?;
+        }
+        
+        Some(("disconnect", _)) => {
+            let mut storage = create_storage(&sk_hex).await?;
+            connection::disconnect(&mut storage).await?;
+        }
+        
+        Some(("status", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            connection::status(&storage).await?;
+        }
+        
+        // Identity & Profile Management commands
+        
+        Some(("get-pubkey", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            identity::get_pubkey(&storage)?;
+        }
+        
+        Some(("publish-keypackages", sub_matches)) => {
+            let count = sub_matches.get_one::<u32>("count").cloned();
+            let storage = create_storage(&sk_hex).await?;
+            identity::publish_keypackages(&storage, count).await?;
+        }
+        
+        Some(("list-keypackages", sub_matches)) => {
+            let mine = sub_matches.get_flag("mine");
+            let pubkey = sub_matches.get_one::<String>("pubkey").map(|s| s.as_str());
+            let storage = create_storage(&sk_hex).await?;
+            identity::list_keypackages(&storage, mine, pubkey).await?;
+        }
+        
+        Some(("refresh-keypackages", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            identity::refresh_keypackages(&storage).await?;
+        }
+        
+        Some(("publish-profile", sub_matches)) => {
+            let name = sub_matches.get_one::<String>("name").unwrap();
+            let about = sub_matches.get_one::<String>("about").map(|s| s.as_str());
+            let picture = sub_matches.get_one::<String>("picture").map(|s| s.as_str());
+            let storage = create_storage(&sk_hex).await?;
+            identity::publish_profile(&storage, name, about, picture).await?;
+        }
+        
+        Some(("get-profile", sub_matches)) => {
+            let pubkey = sub_matches.get_one::<String>("pubkey").map(|s| s.as_str());
+            let storage = create_storage(&sk_hex).await?;
+            identity::get_profile(&storage, pubkey).await?;
+        }
+        
+        Some(("update-profile", sub_matches)) => {
+            let name = sub_matches.get_one::<String>("name").map(|s| s.as_str());
+            let about = sub_matches.get_one::<String>("about").map(|s| s.as_str());
+            let picture = sub_matches.get_one::<String>("picture").map(|s| s.as_str());
+            let storage = create_storage(&sk_hex).await?;
+            identity::update_profile(&storage, name, about, picture).await?;
+        }
+        
+        // Contact Management commands
+        Some(("add-contact", sub_matches)) => {
+            let pubkey = sub_matches.get_one::<String>("pubkey").unwrap();
+            let fetch_profile = sub_matches.get_flag("fetch_profile");
+            let storage = create_storage(&sk_hex).await?;
+            contact::add_contact(&storage, pubkey, fetch_profile).await?;
+        }
+        
+        Some(("list-contacts", sub_matches)) => {
+            let with_profiles = sub_matches.get_flag("with_profiles");
+            let storage = create_storage(&sk_hex).await?;
+            contact::list_contacts(&storage, with_profiles).await?;
+        }
+        
+        Some(("remove-contact", sub_matches)) => {
+            let pubkey = sub_matches.get_one::<String>("pubkey").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            contact::remove_contact(&storage, pubkey).await?;
+        }
+        
+        Some(("sync-contacts", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            contact::sync_contacts(&storage).await?;
+        }
+        
+        // Enhanced Group Management commands
+        Some(("list-groups-verbose", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            group::list_groups_verbose(&storage).await?;
+        }
+        
+        Some(("group-members", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::get_group_members(&storage, group_id).await?;
+        }
+        
+        Some(("leave-group", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::leave_group(&storage, group_id).await?;
+        }
+        
+        Some(("delete-group", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::delete_group(&storage, group_id).await?;
+        }
+        
+        Some(("add-members", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let members = sub_matches.get_one::<String>("members").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::add_members_to_group(&storage, group_id, members).await?;
+        }
+        
+        Some(("remove-member", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let member = sub_matches.get_one::<String>("member").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::remove_member_from_group(&storage, group_id, member).await?;
+        }
+        
+        // Existing commands
         
         Some(("generate-key-package", _)) => {
             let storage = create_storage(&sk_hex).await?;
@@ -193,24 +645,17 @@ async fn main() -> Result<(), CliError> {
         
         Some(("create-group", sub_matches)) => {
             let name = sub_matches.get_one::<String>("name").unwrap();
-            let description = sub_matches.get_one::<String>("description").unwrap();
+            let description = sub_matches.get_one::<String>("description").map(|s| s.as_str());
+            let members = sub_matches.get_one::<String>("members").map(|s| s.as_str());
+            let from_contacts = sub_matches.get_flag("from_contacts");
             
             let storage = create_storage(&sk_hex).await?;
             
-            let config = dialog_mls::NostrGroupConfigData {
-                name: name.clone(),
-                description: description.clone(),
-                admins: vec![storage.keys.public_key()],
-                relays: vec!["wss://relay.primal.net".to_string()],
-                image_url: None,
-                image_key: None,
-            };
-            
-            let result = storage.mls_service.create_group(config).await?;
-            let group_id_hex = nostr::util::hex::encode(&result.group_state.group_id);
-            
-            println!("Created group: {}", group_id_hex);
-            println!("Group epoch: {}", result.group_state.epoch);
+            if from_contacts {
+                group::create_group_from_contacts(&storage, name, description).await?;
+            } else {
+                group::create_group_with_members(&storage, name, description, members).await?;
+            }
         }
         
         Some(("list-groups", _)) => {
