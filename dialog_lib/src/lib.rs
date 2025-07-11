@@ -36,7 +36,7 @@ pub use hex;
 use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use nostr_sdk::Client;
-use nostr::{TagKind, EventBuilder, Kind, Filter, Metadata, SingleLetterTag};
+use nostr::{Tag, TagKind, EventBuilder, Kind, Filter, Metadata, SingleLetterTag};
 use tokio::sync::{mpsc, RwLock, Mutex};
 use std::time::Duration;
 
@@ -575,7 +575,61 @@ impl DialogLib {
         }
         
         // Add members using MLS service
-        self.mls_service.add_members(group_id, members_with_kp).await?;
+        let result = self.mls_service.add_members(group_id, members_with_kp).await?;
+        
+        // Get group metadata for the welcome messages
+        let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
+        let group_name = group_metadata.name.clone();
+        let member_count = self.mls_service.get_group_members(group_id).await?.len();
+        
+        // Send welcome messages as gift-wrapped invites
+        for (recipient_pubkey, welcome_data) in result.welcome_messages {
+            // Create the rumor (unsigned event) with welcome data
+            let rumor = EventBuilder::new(
+                crate::mls_events::KIND_MLS_WELCOME,
+                hex::encode(&welcome_data)
+            )
+            .tag(Tag::custom(
+                TagKind::Custom("t".into()),
+                vec![hex::encode(group_id)]
+            ))
+            .tag(Tag::custom(
+                TagKind::Custom("group_name".into()),
+                vec![group_name.clone()]
+            ))
+            .tag(Tag::custom(
+                TagKind::Custom("member_count".into()),
+                vec![member_count.to_string()]
+            ))
+            .build(self.keys.public_key());
+            
+            // Create gift-wrapped event
+            let gift_wrapped = EventBuilder::gift_wrap(
+                &self.keys,
+                &recipient_pubkey,
+                rumor,
+                None
+            ).await
+            .map_err(|e| DialogError::General(format!("Failed to create gift wrap: {}", e)))?;
+            
+            // Send the gift-wrapped welcome message
+            self.client.send_event(&gift_wrapped).await
+                .map_err(|e| DialogError::NostrSdk(e))?;
+        }
+        
+        // Send the commit message to the group
+        if !result.commit_message.is_empty() {
+            let commit_event = EventBuilder::new(
+                Kind::Custom(104), // MLS commit message kind
+                hex::encode(&result.commit_message)
+            )
+            .tag(Tag::hashtag(hex::encode(group_id)))
+            .sign_with_keys(&self.keys)
+            .map_err(|e| DialogError::General(format!("Failed to sign commit event: {}", e)))?;
+            
+            self.client.send_event(&commit_event).await
+                .map_err(|e| DialogError::NostrSdk(e))?;
+        }
         
         Ok(())
     }

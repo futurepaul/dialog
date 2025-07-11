@@ -257,6 +257,43 @@ impl UnifiedMlsService {
 
         Ok(())
     }
+    
+    pub async fn add_members_to_group(&self, group_id: &[u8], member_pubkeys: Vec<PublicKey>) -> Result<()> {
+        // Fetch key packages for members
+        let mut members_with_kp = Vec::new();
+        
+        for pubkey in member_pubkeys {
+            // Fetch key packages for this member
+            let filter = Filter::new()
+                .kind(Kind::Custom(443))
+                .author(pubkey)
+                .limit(1);
+            
+            let events = self.client.get_events_of(vec![filter], Some(Duration::from_secs(5))).await
+                .map_err(|e| DialogError::NostrError(format!("Failed to fetch key packages: {}", e)))?;
+            
+            if let Some(kp_event) = events.first() {
+                let kp_bytes = hex::decode(kp_event.content())
+                    .map_err(|e| DialogError::DeserializationError(format!("Invalid key package hex: {}", e)))?;
+                
+                members_with_kp.push((pubkey, kp_bytes));
+            } else {
+                return Err(DialogError::NotFound(format!("No key package found for {}", pubkey)));
+            }
+        }
+        
+        // Add members using MLS service
+        let mls_service = self.mls_service.lock().await;
+        let mls_service = mls_service.as_ref()
+            .ok_or(DialogError::NotFound("MLS service not initialized".to_string()))?;
+        
+        mls_service.add_members(group_id, members_with_kp).await?;
+        
+        // Refresh subscriptions to include the new group members
+        self.refresh_subscriptions().await?;
+        
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -761,5 +798,9 @@ impl MlsService for UnifiedMlsService {
     
     async fn refresh_subscriptions(&self) -> Result<()> {
         UnifiedMlsService::refresh_subscriptions(self).await
+    }
+    
+    async fn add_members_to_group(&self, group_id: &[u8], member_pubkeys: Vec<PublicKey>) -> Result<()> {
+        UnifiedMlsService::add_members_to_group(self, group_id, member_pubkeys).await
     }
 }

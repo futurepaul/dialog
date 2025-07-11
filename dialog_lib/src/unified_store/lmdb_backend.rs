@@ -5,6 +5,7 @@ use nostr::base64::Engine;
 use std::path::Path;
 use super::{UnifiedStoreError, Result};
 
+#[derive(Debug)]
 pub struct LmdbBackend {
     env: Env,
     events: Database<Str, SerdeJson<Event>>,

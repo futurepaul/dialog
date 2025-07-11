@@ -28,20 +28,18 @@ impl ConnectionStatus {
 
 #[derive(Debug, Clone)]
 pub struct Contact {
-    pub name: String,
     pub pubkey: PublicKey,
-    pub online: bool,
+    pub name: Option<String>,
+    pub profile: Option<Profile>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Conversation {
     pub id: String,
-    pub group_id: Option<GroupId>,
     pub name: String,
     pub participants: Vec<PublicKey>,
     pub last_message: Option<String>,
     pub unread_count: usize,
-    pub is_group: bool,
 }
 
 /// Nostr user profile information (Kind 0 event content)
@@ -123,6 +121,7 @@ pub struct PendingInvite {
     pub inviter: Option<PublicKey>,
     pub member_count: usize,
     pub timestamp: i64,
+    pub welcome_data: Vec<u8>,
 }
 
 /// A decrypted message in a conversation
@@ -142,14 +141,14 @@ pub struct Message {
 #[derive(Debug, Clone)]
 pub struct InviteListResult {
     pub invites: Vec<PendingInvite>,
-    pub processing_errors: Vec<String>,
+    pub total_count: usize,
 }
 
 /// Result of fetching messages, includes both messages and any processing errors
 #[derive(Debug, Clone)]
 pub struct MessageFetchResult {
     pub messages: Vec<Message>,
-    pub processing_errors: Vec<String>,
+    pub has_more: bool,
 }
 
 /// Nostr event kinds

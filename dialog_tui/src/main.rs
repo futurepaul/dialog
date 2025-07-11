@@ -194,13 +194,8 @@ async fn main() -> Result<()> {
                         }
                         
                         app.add_message("");
-                        if use_ephemeral {
-                            app.add_message("⚠️  EPHEMERAL MODE: You can only accept invites sent during THIS session");
-                            app.add_message("    (Memory storage means HPKE keys are lost on restart)");
-                        } else {
-                            app.add_message("✅ PERSISTENT MODE: Your keys are saved and will work across restarts");
-                            app.add_message("    (Storage preserves HPKE keys and forward secrecy)");
-                        }
+                        app.add_message("✅ PERSISTENT MODE: Your keys are saved and will work across restarts");
+                        app.add_message("    (Storage preserves HPKE keys and forward secrecy)");
                     }
                     Err(e) => {
                         app.add_message(&format!("❌ Failed to publish key packages: {}", e));

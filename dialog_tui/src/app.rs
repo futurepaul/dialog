@@ -747,6 +747,12 @@ impl App {
                                 Ok(()) => {
                                     self.add_message_with_type("✅ Successfully joined group!", MessageType::Success);
                                     self.add_message("The group should now appear in your conversations.");
+                                    
+                                    // Close sidebar and reset selection to avoid index issues
+                                    self.show_sidebar = false;
+                                    self.sidebar_selection = 0;
+                                    
+                                    // Refresh data to get the new conversation
                                     self.refresh_data().await;
                                     
                                     // Auto-switch to the newly joined group
@@ -1056,7 +1062,8 @@ impl App {
                         } else {
                             // Open sidebar and select first invite
                             self.show_sidebar = true;
-                            self.sidebar_selection = 0; // First item will be the first invite
+                            // Set selection to the first invite (after conversations and contacts)
+                            self.sidebar_selection = self.conversations.len() + self.contacts.len();
                             self.add_message_with_type(&format!("You have {} pending invites. Sidebar opened - use ↑↓ to navigate, Enter to accept.", self.pending_invites), MessageType::Info);
                         }
                     }

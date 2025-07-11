@@ -50,6 +50,7 @@ pub const KIND_DECRYPTED_MESSAGE_CACHE: Kind = Kind::Custom(29001);
 pub const KIND_GROUP_STATE_CACHE: Kind = Kind::Custom(29002);
 pub const KIND_PROCESSING_CHECKPOINT: Kind = Kind::Custom(29003);
 
+#[derive(Debug)]
 pub struct UnifiedEventStore {
     backend: Arc<LmdbBackend>,
     keys: Keys,
@@ -72,6 +73,19 @@ impl UnifiedEventStore {
             .map_err(|e| UnifiedStoreError::Database(format!("Failed to create temp dir: {}", e)))?;
         let store = Self::new(temp_dir.path(), keys)?;
         Ok((store, temp_dir))
+    }
+    
+    /// Create an in-memory store (uses temp directory that will be cleaned up)
+    pub fn new_in_memory(keys: Keys) -> Result<Self> {
+        let temp_dir = TempDir::new()
+            .map_err(|e| UnifiedStoreError::Database(format!("Failed to create temp dir: {}", e)))?;
+        let path = temp_dir.path().to_path_buf();
+        let backend = LmdbBackend::new(&path)?;
+        Ok(Self {
+            backend: Arc::new(backend),
+            keys,
+            path,
+        })
     }
 
     /// Get a reference to the backend

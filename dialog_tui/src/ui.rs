@@ -75,33 +75,7 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let mut items = Vec::new();
     let mut current_idx = 0;
     
-    // Add pending invites first (they're more important/time-sensitive)
-    if !app.pending_invites_list.is_empty() {
-        items.push(ListItem::new("─── Pending Invites ───").style(Style::default().fg(Color::Yellow)));
-        for invite in &app.pending_invites_list {
-            let style = if current_idx == app.sidebar_selection {
-                Style::default().bg(Color::Rgb(50, 50, 50)).fg(Color::White)
-            } else {
-                Style::default().fg(Color::Yellow)
-            };
-            
-            let inviter_info = if let Some(inviter) = &invite.inviter {
-                format!(" from {}", &inviter.to_hex()[0..8])
-            } else {
-                String::new()
-            };
-            
-            items.push(ListItem::new(format!("  🎫 {}{} ({} members)", 
-                invite.group_name, 
-                inviter_info,
-                invite.member_count
-            )).style(style));
-            current_idx += 1;
-        }
-        items.push(ListItem::new(""));
-    }
-    
-    // Add conversations
+    // Add conversations first (to match the selection logic)
     if !app.conversations.is_empty() {
         items.push(ListItem::new("─── Conversations ───").style(Style::default().fg(Color::Gray)));
         for conv in &app.conversations {
@@ -126,7 +100,7 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         items.push(ListItem::new(""));
     }
     
-    // Add contacts
+    // Add contacts second (to match the selection logic)
     if !app.contacts.is_empty() {
         items.push(ListItem::new("─── Contacts ───").style(Style::default().fg(Color::Gray)));
         for contact in &app.contacts {
@@ -136,8 +110,35 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                 Style::default()
             };
             
-            let online_indicator = if contact.online { "●" } else { "○" };
-            items.push(ListItem::new(format!("  {} {}", online_indicator, contact.name)).style(style));
+            let online_indicator = "○"; // Online status not tracked
+            let name = contact.name.as_deref().unwrap_or("Unknown");
+            items.push(ListItem::new(format!("  {} {}", online_indicator, name)).style(style));
+            current_idx += 1;
+        }
+        items.push(ListItem::new(""));
+    }
+    
+    // Add pending invites last (to match the selection logic)
+    if !app.pending_invites_list.is_empty() {
+        items.push(ListItem::new("─── Pending Invites ───").style(Style::default().fg(Color::Yellow)));
+        for invite in &app.pending_invites_list {
+            let style = if current_idx == app.sidebar_selection {
+                Style::default().bg(Color::Rgb(50, 50, 50)).fg(Color::White)
+            } else {
+                Style::default().fg(Color::Yellow)
+            };
+            
+            let inviter_info = if let Some(inviter) = &invite.inviter {
+                format!(" from {}", &inviter.to_hex()[0..8])
+            } else {
+                String::new()
+            };
+            
+            items.push(ListItem::new(format!("  🎫 {}{} ({} members)", 
+                invite.group_name, 
+                inviter_info,
+                invite.member_count
+            )).style(style));
             current_idx += 1;
         }
     }
@@ -336,7 +337,7 @@ fn draw_conversation_selection(f: &mut Frame, conversations: &[dialog_lib::Conve
     f.render_widget(Clear, area);
     
     let items: Vec<ListItem> = conversations.iter().enumerate().map(|(i, conv)| {
-        let group_indicator = if conv.is_group { "[GROUP] " } else { "" };
+        let group_indicator = "[GROUP] "; // All conversations are groups in MLS
         let unread = if conv.unread_count > 0 {
             format!(" ({} unread)", conv.unread_count)
         } else {
@@ -383,12 +384,13 @@ fn draw_contact_selection(f: &mut Frame, group_name: &str, contacts: &[dialog_li
     
     let items: Vec<ListItem> = contacts.iter().zip(selections.iter()).map(|(contact, selected)| {
         let checkbox = if *selected { "[x]" } else { "[ ]" };
-        let status = if contact.online { "(online)" } else { "(offline)" };
+        let status = "(unknown)"; // Online status not tracked
+        let name = contact.name.as_deref().unwrap_or("Unknown");
         
         ListItem::new(vec![
             Line::from(vec![
-                Span::raw(format!("{} {} ", checkbox, contact.name)),
-                Span::styled(status, Style::default().fg(if contact.online { Color::Green } else { Color::Gray })),
+                Span::raw(format!("{} {} ", checkbox, name)),
+                Span::styled(status, Style::default().fg(Color::Gray)),
             ]),
         ])
     }).collect();
