@@ -83,6 +83,8 @@ pub enum Error {
     LmdbStorage(LmdbStorageError<heed::Error>),
     /// Unsupported message type
     UnsupportedMessage(String),
+    /// Generic OpenMLS storage error
+    GenericStorageError(String),
 }
 
 impl fmt::Display for Error {
@@ -122,6 +124,7 @@ impl fmt::Display for Error {
             Self::MemoryStorage(e) => write!(f, "Memory Storage: {e}"),
             Self::LmdbStorage(e) => write!(f, "LMDB Storage: {e}"),
             Self::UnsupportedMessage(s) => write!(f, "Unsupported Message: {s}"),
+            Self::GenericStorageError(s) => write!(f, "Generic Storage Error: {s}"),
         }
     }
 }

@@ -146,7 +146,7 @@ impl dialog_mls::LmdbBackend for dialog_lib::LmdbBackend {
 - [x] **Type Safety**: Generic storage provider with concrete implementations
 - [x] **Error Handling**: Comprehensive error conversion system
 - [x] **Integration**: Clean separation between MLS and storage layers
-- [ ] **API Usability**: Group operations compile and work correctly
+- [x] **API Usability**: Group operations compile and work correctly ✅
 - [ ] **Performance**: LMDB operations perform within acceptable bounds
 - [ ] **Reliability**: Error cases handled gracefully
 - [ ] **Maintainability**: Clear code structure and documentation

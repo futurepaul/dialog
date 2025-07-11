@@ -5,16 +5,15 @@ use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use tls_codec::{Deserialize, Serialize};
 
-use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     constants::{REQUIRED_EXTENSIONS, NOSTR_GROUP_DATA_EXTENSION_TYPE},
     extension::NostrGroupDataExtension,
     Error, GroupCreationResult, Result, UpdateGroupResult, JoinGroupResult,
-    LmdbBackend, NostrGroupConfigData, MlsGroupState,
+    MlsGroupState,
 };
 
-/// Group operations implementation for MemoryDialogMls
-impl super::MemoryDialogMls {
+/// Group operations implementation
+impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     /// Create a new MLS group with Nostr metadata
     ///
     /// # Arguments
@@ -30,7 +29,7 @@ impl super::MemoryDialogMls {
         &self,
         creator_identity: &PublicKey,
         creator_signature_keypair: &SignatureKeyPair,
-        group_config: super::NostrGroupConfigData,
+        group_config: &super::NostrGroupConfigData,
     ) -> Result<GroupCreationResult> {
         // Create the Nostr group data extension
         let relays: Vec<RelayUrl> = group_config
@@ -40,12 +39,12 @@ impl super::MemoryDialogMls {
             .collect();
 
         let group_extension = NostrGroupDataExtension::new(
-            group_config.name,
-            group_config.description,
-            group_config.admins,
+            group_config.name.clone(),
+            group_config.description.clone(),
+            group_config.admins.clone(),
             relays,
-            group_config.image_url,
-            group_config.image_key,
+            group_config.image_url.clone(),
+            group_config.image_key.clone(),
         );
 
         // Create the extension for group context
@@ -56,11 +55,7 @@ impl super::MemoryDialogMls {
         let extensions = Extensions::single(extension);
 
         // Create credential for the creator
-        let credential = BasicCredential::new(creator_identity.to_string().into_bytes());
-        let credential_with_key = CredentialWithKey {
-            credential: credential.into(),
-            signature_key: creator_signature_keypair.public().into(),
-        };
+        let credential_with_key = self.create_credential_with_keys(creator_identity, creator_signature_keypair)?;
 
         // Create group creation config
         let mls_group_create_config = MlsGroupCreateConfig::builder()
@@ -76,7 +71,7 @@ impl super::MemoryDialogMls {
             creator_signature_keypair,
             &mls_group_create_config,
             credential_with_key,
-        )?;
+        ).map_err(|e| Error::GenericStorageError(format!("Failed to create group: {:?}", e)))?;
 
         // Export the initial group state
         let group_state = self.export_group_state(&mls_group)?;
@@ -104,12 +99,12 @@ impl super::MemoryDialogMls {
     /// An UpdateGroupResult with the new state, welcome messages, and commit message
     pub fn add_members(
         &self,
-        group_state: &[u8],
+        group_state: &MlsGroupState,
         signer: &SignatureKeyPair,
         key_packages: Vec<(PublicKey, Vec<u8>)>,
     ) -> Result<UpdateGroupResult> {
         // Load the group from state
-        let mut group = self.load_group_from_state(group_state)?;
+        let mut group = self.load_group_from_state(&group_state.serialized_group)?;
 
         // Parse the key packages
         let parsed_packages: Vec<KeyPackage> = key_packages
@@ -122,13 +117,18 @@ impl super::MemoryDialogMls {
             &self.provider,
             signer,
             &parsed_packages,
-        )?;
+        ).map_err(|e| Error::GenericStorageError(format!("Failed to add members: {:?}", e)))?;
 
-        // Process welcome messages - welcome_option is MlsMessageOut
-        let welcome_messages = self.create_welcome_messages_from_mls_message(&Some(welcome_option), &key_packages)?;
+        // Process welcome messages
+        // welcome_option is an MlsMessageOut which contains the welcome
+        let serialized_welcome = welcome_option.tls_serialize_detached()?;
+        let welcome_messages = key_packages.iter()
+            .map(|(pk, _)| (*pk, serialized_welcome.clone()))
+            .collect();
 
         // Merge the pending commit
-        group.merge_pending_commit(&self.provider)?;
+        group.merge_pending_commit(&self.provider)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to merge commit: {:?}", e)))?;
 
         // Export the updated state
         let new_state = self.export_group_state(&group)?;
@@ -197,12 +197,13 @@ impl super::MemoryDialogMls {
             &mls_group_config,
             welcome,
             None, // No ratchet tree
-        )?;
+        ).map_err(|e| Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e)))?;
         
         // Extract Nostr group data from group context
         // In OpenMLS 0.6, we need to convert the StagedWelcome to an MlsGroup first
         // to access the group extensions
-        let mls_group = staged_welcome.into_group(&self.provider)?;
+        let mls_group = staged_welcome.into_group(&self.provider)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to convert welcome to group: {:?}", e)))?;
         
         // Now we can extract the Nostr group data from the MlsGroup
         let nostr_group_data = NostrGroupDataExtension::from_group(&mls_group)?;
@@ -255,25 +256,26 @@ impl super::MemoryDialogMls {
     /// An UpdateGroupResult with the new state and commit message
     pub fn remove_members(
         &self,
-        group_state: &[u8],
+        group_state: &MlsGroupState,
         signer: &SignatureKeyPair,
         member_indices: &[LeafNodeIndex],
     ) -> Result<UpdateGroupResult> {
         // Load the group from state
-        let mut group = self.load_group_from_state(group_state)?;
+        let mut group = self.load_group_from_state(&group_state.serialized_group)?;
 
         // Remove members
-        let (commit, welcome_option, _group_info) = group.remove_members(
+        let (commit, _welcome_option, _group_info) = group.remove_members(
             &self.provider,
             signer,
             member_indices,
-        )?;
+        ).map_err(|e| Error::GenericStorageError(format!("Failed to remove members: {:?}", e)))?;
 
         // Process welcome messages (should be None for removals)
-        let welcome_messages = self.create_welcome_messages_from_mls_message(&welcome_option, &[])?;
+        let welcome_messages = vec![];
 
         // Merge the pending commit
-        group.merge_pending_commit(&self.provider)?;
+        group.merge_pending_commit(&self.provider)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to merge commit: {:?}", e)))?;
 
         // Export the updated state
         let new_state = self.export_group_state(&group)?;
@@ -301,12 +303,12 @@ impl super::MemoryDialogMls {
     /// An UpdateGroupResult with the new state and commit message
     pub fn update_group_metadata(
         &self,
-        group_state: &[u8],
-        signer: &SignatureKeyPair,
-        new_metadata: super::NostrGroupConfigData,
+        group_state: &MlsGroupState,
+        _signer: &SignatureKeyPair,
+        new_metadata: &super::NostrGroupConfigData,
     ) -> Result<UpdateGroupResult> {
         // Load the group from state
-        let mut group = self.load_group_from_state(group_state)?;
+        let group = self.load_group_from_state(&group_state.serialized_group)?;
 
         // Create updated extension
         let relays: Vec<RelayUrl> = new_metadata
@@ -316,12 +318,12 @@ impl super::MemoryDialogMls {
             .collect();
 
         let group_extension = NostrGroupDataExtension::new(
-            new_metadata.name,
-            new_metadata.description,
-            new_metadata.admins,
+            new_metadata.name.clone(),
+            new_metadata.description.clone(),
+            new_metadata.admins.clone(),
             relays,
-            new_metadata.image_url,
-            new_metadata.image_key,
+            new_metadata.image_url.clone(),
+            new_metadata.image_key.clone(),
         );
 
         // Create the extension for group context
@@ -350,7 +352,7 @@ impl super::MemoryDialogMls {
         match MlsGroup::load(self.provider.storage(), &group_id_obj) {
             Ok(Some(group)) => NostrGroupDataExtension::from_group(&group),
             Ok(None) => Err(Error::UnsupportedMessage("Group not found in memory".to_string())),
-            Err(e) => Err(Error::MemoryStorage(e)),
+            Err(e) => Err(Error::GenericStorageError(format!("Failed to load group: {:?}", e))),
         }
     }
 
@@ -360,7 +362,7 @@ impl super::MemoryDialogMls {
         let group = match MlsGroup::load(self.provider.storage(), &group_id_obj) {
             Ok(Some(group)) => group,
             Ok(None) => return Err(Error::UnsupportedMessage("Group not found in memory".to_string())),
-            Err(e) => return Err(Error::MemoryStorage(e)),
+            Err(e) => return Err(Error::GenericStorageError(format!("Failed to load group: {:?}", e))),
         };
         
         let mut members = Vec::new();
@@ -390,7 +392,7 @@ impl super::MemoryDialogMls {
         let mut group = match MlsGroup::load(self.provider.storage(), &group_id_obj) {
             Ok(Some(group)) => group,
             Ok(None) => return Err(Error::UnsupportedMessage("Group not found in memory".to_string())),
-            Err(e) => return Err(Error::MemoryStorage(e)),
+            Err(e) => return Err(Error::GenericStorageError(format!("Failed to load group: {:?}", e))),
         };
         
         // Create MLS application message following vendor pattern
@@ -522,208 +524,6 @@ impl super::MemoryDialogMls {
         let credential = &member.credential;
         self.extract_nostr_identity(credential)
     }
-}
-
-/// Group operations implementation for LmdbDialogMls
-impl<B: LmdbBackend> super::LmdbDialogMls<B> {
-    /// Create a new MLS group with Nostr metadata
-    ///
-    /// # Arguments
-    ///
-    /// * `creator_identity` - The Nostr public key of the group creator
-    /// * `creator_signature_keypair` - The signature keypair for the creator
-    /// * `group_config` - Nostr-specific group configuration
-    ///
-    /// # Returns
-    ///
-    /// A GroupCreationResult containing the initial group state and any welcome messages
-    pub fn create_group(
-        &self,
-        creator_identity: &PublicKey,
-        creator_signature_keypair: &SignatureKeyPair,
-        group_config: &NostrGroupConfigData,
-    ) -> Result<GroupCreationResult> {
-        // Create credential with key for creator
-        let credential_with_key =
-            self.create_credential_with_keys(creator_identity, creator_signature_keypair)?;
-
-        // Create Nostr group data extension
-        let mut nostr_group_id = [0u8; 32];
-        let group_id_bytes = creator_identity.to_bytes();
-        nostr_group_id.copy_from_slice(&group_id_bytes);
-        
-        let extension = NostrGroupDataExtension {
-            nostr_group_id,
-            name: group_config.name.clone(),
-            description: group_config.description.clone(),
-            admins: group_config.admins.iter().cloned().collect::<BTreeSet<_>>(),
-            relays: group_config.relays.iter().cloned().collect::<BTreeSet<_>>(),
-            image_url: None,
-            image_key: None,
-        };
-
-        // Convert extension to Unknown extension
-        let serialized = tls_codec::Serialize::tls_serialize_detached(&extension)?;
-        let unknown_extension = UnknownExtension::new(NOSTR_GROUP_DATA_EXTENSION_TYPE, serialized);
-        let extensions = Extensions::single(unknown_extension);
-
-        // Configure group creation
-        let mls_group_create_config = MlsGroupCreateConfig::builder()
-            .ciphersuite(self.ciphersuite)
-            .required_capabilities(REQUIRED_EXTENSIONS.clone())
-            .use_ratchet_tree_extension(true)
-            .external_senders(vec![])
-            .group_context_extensions(extensions)
-            .build();
-
-        // Create the MLS group
-        let mls_group = MlsGroup::new(
-            &self.provider,
-            creator_signature_keypair,
-            &mls_group_create_config,
-            credential_with_key,
-        )?;
-
-        // Export the initial group state
-        let group_state = self.export_group_state(&mls_group)?;
-
-        // Create group info event (placeholder for now)
-        let group_info_event = self.create_group_info_event(&mls_group)?;
-
-        Ok(GroupCreationResult {
-            group_state,
-            welcome_messages: vec![], // No welcomes for initial creation
-            group_info_event,
-        })
-    }
-
-    /// Add members to an existing group
-    ///
-    /// This takes a group state and updates it with new members
-    pub fn add_members(
-        &self,
-        group_state: &MlsGroupState,
-        signer: &SignatureKeyPair,
-        key_packages: &[KeyPackage],
-    ) -> Result<UpdateGroupResult> {
-        // Parse key packages
-        let parsed_packages: Vec<KeyPackageIn> = key_packages
-            .iter()
-            .map(|kp| KeyPackageIn::from(kp.clone()))
-            .collect();
-
-        // Load the group from state
-        let mut group = self.load_group_from_state(group_state)?;
-
-        // Add members
-        let (commit, welcome_option, _group_info) = group.add_members(
-            &self.provider,
-            signer,
-            &parsed_packages,
-        )?;
-
-        // Merge the pending commit
-        group.merge_pending_commit(&self.provider)?;
-
-        // Export updated group state
-        let updated_state = self.export_group_state(&group)?;
-
-        // Get the commit message for sending to existing members
-        let commit_message = commit.tls_serialize_detached()?;
-
-        // Convert welcome if present
-        let welcome_messages = if let Some(welcome) = welcome_option {
-            vec![welcome.tls_serialize_detached()?]
-        } else {
-            vec![]
-        };
-
-        Ok(UpdateGroupResult {
-            group_state: updated_state,
-            commit_message,
-            welcome_messages,
-        })
-    }
-
-    /// Join a group from a Welcome message
-    pub fn join_group(
-        &self,
-        welcome_message: &[u8],
-        signer: &SignatureKeyPair,
-    ) -> Result<JoinGroupResult> {
-        // Deserialize the Welcome message
-        let welcome = Welcome::tls_deserialize(&mut welcome_message.as_ref())?;
-        
-        // Join the group using the welcome
-        let mls_group = MlsGroup::new_from_welcome(
-            &self.provider,
-            &MlsGroupJoinConfig::default(),
-            welcome,
-            Some(signer.clone().into()),
-        )?;
-        
-        // Export the initial group state
-        let group_state = self.export_group_state(&mls_group)?;
-
-        Ok(JoinGroupResult {
-            group_state,
-        })
-    }
-
-    /// Process an incoming MLS message
-    pub fn process_message(
-        &self,
-        group_state: &MlsGroupState,
-        _signer: &SignatureKeyPair,
-        mls_message: &[u8],
-    ) -> Result<UpdateGroupResult> {
-        // Deserialize the MLS message
-        let protocol_message = ProtocolMessage::tls_deserialize(&mut mls_message.as_ref())?;
-
-        // Load the group from state
-        let mut group = self.load_group_from_state(group_state)?;
-
-        // Process the message
-        let processed = group.process_message(&self.provider, protocol_message)?;
-
-        // Extract sender information before consuming the processed message
-        let sender = match processed.sender() {
-            Sender::Member(leaf_index) => {
-                // Get the credential at this leaf index
-                if let Some(credential) = group.member(*leaf_index) {
-                    // Extract Nostr identity from the credential
-                    self.extract_nostr_identity(credential)?
-                } else {
-                    // Fallback to a placeholder if we can't find the sender
-                    PublicKey::from_slice(&[1; 32])?
-                }
-            }
-            Sender::External(_) => {
-                // For external senders, we might need different handling
-                PublicKey::from_slice(&[2; 32])?
-            }
-            _ => {
-                // For other sender types, use a different placeholder
-                PublicKey::from_slice(&[3; 32])?
-            }
-        };
-
-        // Process the staged commit if this is a commit
-        if let ProcessedMessage::StagedCommitMessage(staged_commit) = processed {
-            // Merge the commit
-            group.merge_staged_commit(&self.provider, *staged_commit)?;
-        }
-
-        // Export updated group state
-        let updated_state = self.export_group_state(&group)?;
-
-        Ok(UpdateGroupResult {
-            group_state: updated_state,
-            commit_message: vec![], // No new commit in this case
-            welcome_messages: vec![], // No welcomes in this case
-        })
-    }
-
 }
 
 #[cfg(test)]

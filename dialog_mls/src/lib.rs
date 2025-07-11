@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use nostr::{PublicKey, UnsignedEvent};
 use openmls::prelude::*;
+use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::types::Ciphersuite;
 
 pub mod constants;
@@ -261,6 +262,22 @@ impl<P: openmls_traits::OpenMlsProvider> DialogMls<P> {
         };
         
         Ok(unsigned_event)
+    }
+
+    /// Create credential with key from Nostr identity and signature keypair
+    pub fn create_credential_with_keys(
+        &self,
+        identity: &PublicKey,
+        signature_keypair: &SignatureKeyPair,
+    ) -> Result<CredentialWithKey> {
+        // Create a basic credential with the Nostr public key as identity
+        let credential = BasicCredential::new(identity.to_bytes().to_vec());
+        
+        // Convert to CredentialWithKey
+        Ok(CredentialWithKey {
+            credential: credential.into(),
+            signature_key: signature_keypair.public().into(),
+        })
     }
 }
 
