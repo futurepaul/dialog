@@ -160,14 +160,16 @@ pub fn extract_mls_group_state(event: &Event) -> Option<MlsGroupStateEvent> {
     
     // Find epoch tag
     let epoch = event.tags
-        .get_value("mls_epoch")?
-        .parse()
-        .ok()?;
+        .iter()
+        .find(|tag| tag.kind() == TagKind::Custom("mls_epoch".into()))
+        .and_then(|tag| tag.content().parse().ok())?;
         
     // Find group type tag    
     let group_type = event.tags
-        .get_value("mls_group_type")?
-        .to_string();
+        .iter()
+        .find(|tag| tag.kind() == TagKind::Custom("mls_group_type".into()))
+        .map(|tag| tag.content().to_string())
+        .ok_or("mls_group_type tag not found")?;
     
     Some(MlsGroupStateEvent {
         group_id,
@@ -186,8 +188,10 @@ pub fn extract_mls_key_package(event: &Event) -> Option<MlsKeyPackageEvent> {
     
     // Find credential type tag
     let credential_type = event.tags
-        .get_value("credential_type")?
-        .to_string();
+        .iter()
+        .find(|tag| tag.kind() == TagKind::Custom("credential_type".into()))
+        .map(|tag| tag.content().to_string())
+        .ok_or("credential_type tag not found")?;
     
     Some(MlsKeyPackageEvent {
         key_package,
@@ -206,7 +210,10 @@ pub fn extract_mls_welcome(event: &Event) -> Option<MlsWelcomeEvent> {
     
     // Find group_id tag
     let group_id_hex = event.tags
-        .get_value("group_id")?;
+        .iter()
+        .find(|tag| tag.kind() == TagKind::Custom("group_id".into()))
+        .map(|tag| tag.content())
+        .ok_or("group_id tag not found")?;
     let group_id = hex::decode(group_id_hex).ok()?;
     
     Some(MlsWelcomeEvent {
@@ -225,14 +232,17 @@ pub fn extract_mls_epoch_secret(event: &Event) -> Option<MlsEpochSecretEvent> {
     
     // Find group_id tag
     let group_id_hex = event.tags
-        .get_value("group_id")?;
+        .iter()
+        .find(|tag| tag.kind() == TagKind::Custom("group_id".into()))
+        .map(|tag| tag.content())
+        .ok_or("group_id tag not found")?;
     let group_id = hex::decode(group_id_hex).ok()?;
     
     // Find epoch tag
     let epoch = event.tags
-        .get_value("epoch")?
-        .parse()
-        .ok()?;
+        .iter()
+        .find(|tag| tag.kind() == TagKind::Custom("epoch".into()))
+        .and_then(|tag| tag.content().parse().ok())?;
     
     Some(MlsEpochSecretEvent {
         group_id,

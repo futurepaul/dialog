@@ -1,6 +1,7 @@
 use heed::{Database, Env, EnvOpenOptions};
 use heed::types::{Str, SerdeJson};
 use nostr_sdk::prelude::*;
+use nostr::base64::Engine;
 use std::path::Path;
 use super::{UnifiedStoreError, Result};
 

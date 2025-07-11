@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 use nostr::{SingleLetterTag, Alphabet, Tag, TagKind};
+use nostr::base64::Engine;
 use tempfile::TempDir;
+use dialog_mls::MlsGroupState;
 
 mod lmdb_backend;
 use lmdb_backend::LmdbBackend;
@@ -247,6 +249,20 @@ impl UnifiedEventStore {
     
     pub async fn load_mls_group(&self, group_id: &[u8]) -> Result<Option<Vec<u8>>> {
         self.backend.get_mls_group(group_id)
+    }
+    
+    pub async fn get_mls_group_state(&self, group_id: &[u8]) -> Result<MlsGroupState> {
+        // For now, create a minimal MlsGroupState
+        // TODO: Implement proper state loading from storage
+        let serialized_group = self.load_mls_group(group_id).await?
+            .ok_or_else(|| UnifiedStoreError::Database("Group not found".to_string()))?;
+        
+        Ok(MlsGroupState {
+            group_id: group_id.to_vec(),
+            serialized_group,
+            epoch: 0, // TODO: Load actual epoch from storage
+            exporter_secrets: Default::default(), // TODO: Load actual secrets
+        })
     }
     
     pub async fn list_mls_groups(&self) -> Result<Vec<Vec<u8>>> {
