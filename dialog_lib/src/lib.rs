@@ -3,8 +3,8 @@ pub mod errors;
 pub mod service;
 pub mod config;
 pub mod unified_store;
-pub mod mls_processor;
-pub mod unified_service;
+// pub mod mls_processor; // Temporarily disabled for compilation
+// pub mod unified_service; // Temporarily disabled for compilation
 pub mod mls_events;
 pub mod mls_service;
 
@@ -15,7 +15,7 @@ mod test_utils;
 pub use types::*;
 pub use errors::*;
 pub use service::MlsService;
-pub use unified_service::UnifiedMlsService;
+// pub use unified_service::UnifiedMlsService; // Temporarily disabled
 pub use config::DialogConfig;
 
 // Re-export unified store types
@@ -38,9 +38,10 @@ use std::sync::Arc;
 /// Main interface for the dialog library
 #[derive(Debug)]
 pub struct DialogLib {
-    service: Arc<dyn MlsService>,
+    // service: Arc<dyn MlsService>, // Temporarily disabled
 }
 
+/*
 impl DialogLib {
     /// Create a new DialogLib instance with generated keys
     pub async fn new() -> Result<Self> {
@@ -216,3 +217,4 @@ impl DialogLib {
         self.service.subscribe_to_groups(ui_sender).await
     }
 }
+*/

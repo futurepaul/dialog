@@ -19,6 +19,8 @@ pub enum UnifiedStoreError {
     EventBuilder(#[from] nostr::event::builder::Error),
     #[error("Tag error: {0}")]
     Tag(#[from] nostr::event::tag::Error),
+    #[error("Event error: {0}")]
+    Event(#[from] nostr::event::Error),
     #[error("Encryption error: {0}")]
     Encryption(String),
 }

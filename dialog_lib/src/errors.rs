@@ -37,6 +37,9 @@ pub enum DialogError {
     
     #[error("MLS Processor error: {0}")]
     MlsProcessor(String),
+    
+    #[error("Dialog MLS error: {0}")]
+    DialogMls(#[from] dialog_mls::Error),
 }
 
 pub type Result<T> = std::result::Result<T, DialogError>;

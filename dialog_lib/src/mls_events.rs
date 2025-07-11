@@ -4,6 +4,7 @@
 //! They provide an event-sourced approach to MLS state management.
 
 use nostr::{Kind, PublicKey, Event, EventBuilder, Tag, TagKind, Timestamp, Keys};
+use nostr::base64::Engine;
 use serde::{Deserialize, Serialize};
 
 /// MLS Group State Events - stores serialized group ID
@@ -159,31 +160,13 @@ pub fn extract_mls_group_state(event: &Event) -> Option<MlsGroupStateEvent> {
     
     // Find epoch tag
     let epoch = event.tags
-        .iter()
-        .find(|tag| {
-            if let Ok(parsed) = tag.to_vec() {
-                parsed.get(0).map(|s| s == "mls_epoch").unwrap_or(false)
-            } else {
-                false
-            }
-        })?
-        .to_vec()
-        .get(1)?
+        .get_value("mls_epoch")?
         .parse()
         .ok()?;
         
     // Find group type tag    
     let group_type = event.tags
-        .iter()
-        .find(|tag| {
-            if let Ok(parsed) = tag.to_vec() {
-                parsed.get(0).map(|s| s == "mls_group_type").unwrap_or(false)
-            } else {
-                false
-            }
-        })?
-        .to_vec()
-        .get(1)?
+        .get_value("mls_group_type")?
         .to_string();
     
     Some(MlsGroupStateEvent {
@@ -203,21 +186,12 @@ pub fn extract_mls_key_package(event: &Event) -> Option<MlsKeyPackageEvent> {
     
     // Find credential type tag
     let credential_type = event.tags
-        .iter()
-        .find(|tag| {
-            if let Ok(parsed) = tag.to_vec() {
-                parsed.get(0).map(|s| s == "credential_type").unwrap_or(false)
-            } else {
-                false
-            }
-        })?
-        .to_vec()
-        .get(1)?
+        .get_value("credential_type")?
         .to_string();
     
     Some(MlsKeyPackageEvent {
         key_package,
-        expiry,
+        expiry: *expiry,
         credential_type,
     })
 }
@@ -232,21 +206,12 @@ pub fn extract_mls_welcome(event: &Event) -> Option<MlsWelcomeEvent> {
     
     // Find group_id tag
     let group_id_hex = event.tags
-        .iter()
-        .find(|tag| {
-            if let Ok(parsed) = tag.to_vec() {
-                parsed.get(0).map(|s| s == "group_id").unwrap_or(false)
-            } else {
-                false
-            }
-        })?
-        .to_vec()
-        .get(1)?;
+        .get_value("group_id")?;
     let group_id = hex::decode(group_id_hex).ok()?;
     
     Some(MlsWelcomeEvent {
         welcome,
-        from_pubkey,
+        from_pubkey: *from_pubkey,
         group_id,
     })
 }
@@ -260,30 +225,12 @@ pub fn extract_mls_epoch_secret(event: &Event) -> Option<MlsEpochSecretEvent> {
     
     // Find group_id tag
     let group_id_hex = event.tags
-        .iter()
-        .find(|tag| {
-            if let Ok(parsed) = tag.to_vec() {
-                parsed.get(0).map(|s| s == "group_id").unwrap_or(false)
-            } else {
-                false
-            }
-        })?
-        .to_vec()
-        .get(1)?;
+        .get_value("group_id")?;
     let group_id = hex::decode(group_id_hex).ok()?;
     
     // Find epoch tag
     let epoch = event.tags
-        .iter()
-        .find(|tag| {
-            if let Ok(parsed) = tag.to_vec() {
-                parsed.get(0).map(|s| s == "epoch").unwrap_or(false)
-            } else {
-                false
-            }
-        })?
-        .to_vec()
-        .get(1)?
+        .get_value("epoch")?
         .parse()
         .ok()?;
     
