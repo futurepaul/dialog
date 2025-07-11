@@ -5,15 +5,15 @@
 
 use std::sync::Arc;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
-use crate::{Result, UnifiedEventStore};
+use crate::{Result, UnifiedEventStore, unified_store::lmdb_backend::LmdbBackend};
 use dialog_mls::{
-    DialogMls, NostrGroupConfigData, KeyPackageResult,
+    LmdbDialogMls, NostrGroupConfigData, KeyPackageResult,
     GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult
 };
 
 /// MLS Service that bridges dialog_mls and storage
 pub struct MlsService {
-    mls: DialogMls,
+    mls: LmdbDialogMls<LmdbBackend>,
     store: Arc<UnifiedEventStore>,
     keys: Keys,
 }
@@ -21,8 +21,9 @@ pub struct MlsService {
 impl MlsService {
     /// Create a new MLS service
     pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
+        let backend = store.backend();
         Self {
-            mls: DialogMls::new(),
+            mls: LmdbDialogMls::new_with_lmdb(backend),
             store,
             keys,
         }
@@ -40,33 +41,17 @@ impl MlsService {
         Ok(kp_result)
     }
     
-    /// Core pattern: Ensure group is loaded in MemoryStorage
-    async fn ensure_group_loaded(&self, group_id: &[u8]) -> Result<()> {
-        // Check if group already exists in memory
+    /// Check if a group exists in storage
+    async fn ensure_group_exists(&self, group_id: &[u8]) -> Result<()> {
+        // With LMDB storage, groups persist automatically
         if self.mls.has_group_in_memory(group_id) {
             return Ok(());
         }
         
-        // Try to load group metadata from LMDB
-        if let Some((config, creator_pubkey)) = self.store.get_group_metadata(group_id).await? {
-            // Generate a key package for recreation (simplified)
-            let kp_result = self.mls.generate_key_package(&creator_pubkey)?;
-            
-            // Recreate the group in MemoryStorage
-            self.mls.recreate_group_from_metadata(
-                &config,
-                &creator_pubkey,
-                &kp_result.signature_keypair,
-                group_id,
-            )?;
-            
-            return Ok(());
-        }
-        
-        Err(crate::DialogError::General(format!(
+        Err(crate::DialogError::UnifiedStore(crate::unified_store::UnifiedStoreError::Database(format!(
             "Group {} not found in storage",
-            nostr::util::hex::encode(group_id)
-        )))
+            hex::encode(group_id)
+        ))))
     }
 
     /// Create a new MLS group
@@ -78,7 +63,7 @@ impl MlsService {
         let result = self.mls.create_group(
             &self.keys.public_key(),
             &kp_result.signature_keypair,
-            config.clone()
+            &config
         )?;
         
         // 3. Store group state in LMDB
@@ -124,7 +109,7 @@ impl MlsService {
         
         // Add members using dialog_mls
         let result = self.mls.add_members(
-            &group_state.serialized_group,
+            &group_state,
             &kp_result.signature_keypair,
             members
         )?;
@@ -137,8 +122,8 @@ impl MlsService {
     
     /// Send a message to a group
     pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        // Ensure group is loaded in MemoryStorage
-        self.ensure_group_loaded(group_id).await?;
+        // Ensure group exists in storage
+        self.ensure_group_exists(group_id).await?;
         
         // Get signer key pair for this user
         let kp_result = self.generate_key_package().await?;
@@ -208,8 +193,8 @@ impl MlsService {
     
     /// Get the group metadata
     pub async fn get_group_metadata(&self, group_id: &[u8]) -> Result<dialog_mls::extension::NostrGroupDataExtension> {
-        // Ensure group is loaded in MemoryStorage
-        self.ensure_group_loaded(group_id).await?;
+        // Ensure group exists in storage
+        self.ensure_group_exists(group_id).await?;
         
         // Now we can get metadata from the in-memory group
         self.mls.get_group_metadata(group_id).map_err(Into::into)
@@ -217,8 +202,8 @@ impl MlsService {
     
     /// Get the group members
     pub async fn get_group_members(&self, group_id: &[u8]) -> Result<Vec<(PublicKey, openmls::prelude::LeafNodeIndex)>> {
-        // Ensure group is loaded in MemoryStorage
-        self.ensure_group_loaded(group_id).await?;
+        // Ensure group exists in storage
+        self.ensure_group_exists(group_id).await?;
         
         // Now we can get members from the in-memory group
         self.mls.get_group_members(group_id).map_err(Into::into)
@@ -228,7 +213,7 @@ impl MlsService {
     pub async fn list_groups(&self) -> Result<Vec<Vec<u8>>> {
         // Get groups from LMDB, not from MemoryStorage
         // This ensures we see groups across CLI sessions
-        self.store.list_mls_groups().await.map_err(crate::DialogError::from)
+        self.store.list_mls_groups().await.map_err(Into::into)
     }
     
     /// Create a NIP-17 private message event
@@ -261,5 +246,125 @@ impl MlsService {
             .tags(unsigned.tags)
             .sign_with_keys(&self.keys)?;
         Ok(event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use crate::UnifiedEventStore;
+    
+    async fn create_test_service() -> (MlsService, Arc<UnifiedEventStore>, TempDir) {
+        let temp_dir = TempDir::new().unwrap();
+        let keys = Keys::generate();
+        let store = Arc::new(UnifiedEventStore::new(temp_dir.path(), keys.clone()).unwrap());
+        let service = MlsService::new(store.clone(), keys);
+        (service, store, temp_dir)
+    }
+    
+    #[tokio::test]
+    async fn test_mls_group_persistence() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path();
+        let keys = Keys::generate();
+        
+        // Create a group in first instance
+        let group_id = {
+            let store = Arc::new(UnifiedEventStore::new(path, keys.clone()).unwrap());
+            let service = MlsService::new(store.clone(), keys.clone());
+            
+            let config = NostrGroupConfigData {
+                name: "Test Group".to_string(),
+                description: "Test Description".to_string(),
+                admins: vec![keys.public_key()],
+                relays: vec![],
+                image_url: None,
+                image_key: None,
+            };
+            
+            let result = service.create_group(config).await.unwrap();
+            result.group_state.group_id.clone()
+        };
+        
+        // Verify group exists in second instance
+        {
+            let store = Arc::new(UnifiedEventStore::new(path, keys.clone()).unwrap());
+            let service = MlsService::new(store.clone(), keys.clone());
+            
+            // Check if group exists
+            assert!(service.mls.has_group_in_memory(&group_id));
+            
+            // List groups should include our group
+            let groups = service.list_groups().await.unwrap();
+            assert!(groups.iter().any(|g| g == &group_id));
+        }
+    }
+    
+    #[tokio::test]
+    async fn test_mls_message_after_restart() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path();
+        let keys = Keys::generate();
+        
+        // Create a group and send a message
+        let group_id = {
+            let store = Arc::new(UnifiedEventStore::new(path, keys.clone()).unwrap());
+            let service = MlsService::new(store.clone(), keys.clone());
+            
+            let config = NostrGroupConfigData {
+                name: "Message Test Group".to_string(),
+                description: "Test Description".to_string(),
+                admins: vec![keys.public_key()],
+                relays: vec![],
+                image_url: None,
+                image_key: None,
+            };
+            
+            let result = service.create_group(config).await.unwrap();
+            let group_id = result.group_state.group_id.clone();
+            
+            // Send a message
+            service.send_message(&group_id, "Test message").await.unwrap();
+            
+            group_id
+        };
+        
+        // Send another message after restart
+        {
+            let store = Arc::new(UnifiedEventStore::new(path, keys.clone()).unwrap());
+            let service = MlsService::new(store.clone(), keys.clone());
+            
+            // Should be able to send message to persisted group
+            service.send_message(&group_id, "Message after restart").await.unwrap();
+        }
+    }
+    
+    #[tokio::test]
+    async fn test_key_package_generation() {
+        let (service, _store, _temp_dir) = create_test_service().await;
+        
+        let kp_result = service.generate_key_package().await.unwrap();
+        
+        assert!(!kp_result.serialized_key_package.is_empty());
+    }
+    
+    #[tokio::test]
+    async fn test_group_creation() {
+        let (service, _store, _temp_dir) = create_test_service().await;
+        
+        let config = NostrGroupConfigData {
+            name: "Test Group".to_string(),
+            description: "A test group".to_string(),
+            admins: vec![service.keys.public_key()],
+            relays: vec![],
+            image_url: None,
+            image_key: None,
+        };
+        
+        let result = service.create_group(config).await.unwrap();
+        
+        assert!(!result.group_state.group_id.is_empty());
+        assert!(!result.group_state.serialized_group.is_empty());
     }
 }

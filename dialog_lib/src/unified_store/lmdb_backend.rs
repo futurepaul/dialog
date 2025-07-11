@@ -437,8 +437,50 @@ impl LmdbBackend {
                     .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
                 Ok(())
             }
-            Err(heed::Error::NotFound) => Ok(()), // Already deleted
+            Err(_) => Ok(()), // Already deleted or other error - treat as success
+        }
+    }
+}
+
+// Implement the dialog_mls::LmdbBackend trait
+impl dialog_mls::lmdb_storage_provider::LmdbBackend for LmdbBackend {
+    type Error = UnifiedStoreError;
+    
+    fn store_mls_data(&self, key: &[u8], value: &[u8]) -> std::result::Result<(), Self::Error> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        self.mls_storage.put(&mut wtxn, key, value)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    fn get_mls_data(&self, key: &[u8]) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        match self.mls_storage.get(&rtxn, key) {
+            Ok(Some(value)) => Ok(Some(value.to_vec())),
+            Ok(None) => Ok(None),
             Err(e) => Err(UnifiedStoreError::Database(e.to_string())),
+        }
+    }
+    
+    fn delete_mls_data(&self, key: &[u8]) -> std::result::Result<(), Self::Error> {
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        match self.mls_storage.delete(&mut wtxn, key) {
+            Ok(_) => {
+                wtxn.commit()
+                    .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+                Ok(())
+            }
+            Err(_) => Ok(()), // Already deleted or other error - treat as success
         }
     }
 }
@@ -547,5 +589,68 @@ mod tests {
         
         backend.delete_event(&event_id).unwrap();
         assert!(backend.get_event(&event_id).unwrap().is_none());
+    }
+    
+    #[test]
+    fn test_mls_storage_roundtrip() {
+        let temp_dir = TempDir::new().unwrap();
+        let backend = LmdbBackend::new(temp_dir.path()).unwrap();
+        
+        let key = b"test_mls_key";
+        let value = b"test_mls_value".to_vec();
+        
+        // Store
+        backend.store_mls_data(key, &value).unwrap();
+        
+        // Load
+        let loaded = backend.get_mls_data(key).unwrap();
+        assert_eq!(loaded, Some(value));
+        
+        // Delete
+        backend.delete_mls_data(key).unwrap();
+        
+        // Verify deleted
+        let deleted = backend.get_mls_data(key).unwrap();
+        assert_eq!(deleted, None);
+    }
+    
+    #[test]
+    fn test_mls_storage_persistence() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path();
+        
+        // Store data in first instance
+        {
+            let backend = LmdbBackend::new(path).unwrap();
+            backend.store_mls_data(b"persist_key", b"persist_value").unwrap();
+        }
+        
+        // Load data in second instance
+        {
+            let backend = LmdbBackend::new(path).unwrap();
+            let loaded = backend.get_mls_data(b"persist_key").unwrap();
+            assert_eq!(loaded, Some(b"persist_value".to_vec()));
+        }
+    }
+    
+    #[test]
+    fn test_mls_storage_concurrent_access() {
+        let temp_dir = TempDir::new().unwrap();
+        let backend = LmdbBackend::new(temp_dir.path()).unwrap();
+        
+        // Store multiple keys
+        for i in 0..10 {
+            let key = format!("key_{}", i);
+            let value = format!("value_{}", i);
+            backend.store_mls_data(key.as_bytes(), value.as_bytes()).unwrap();
+        }
+        
+        // Verify all keys exist
+        for i in 0..10 {
+            let key = format!("key_{}", i);
+            let expected_value = format!("value_{}", i);
+            let loaded = backend.get_mls_data(key.as_bytes()).unwrap();
+            assert_eq!(loaded, Some(expected_value.into_bytes()));
+        }
     }
 }

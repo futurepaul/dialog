@@ -8,7 +8,7 @@ use nostr::base64::Engine;
 use tempfile::TempDir;
 use dialog_mls::MlsGroupState;
 
-mod lmdb_backend;
+pub mod lmdb_backend;
 use lmdb_backend::LmdbBackend;
 
 #[derive(Debug, Error)]
@@ -28,6 +28,16 @@ pub enum UnifiedStoreError {
 }
 
 type Result<T> = std::result::Result<T, UnifiedStoreError>;
+
+// Error conversion from dialog_mls LmdbStorageError
+impl From<dialog_mls::lmdb_storage_provider::LmdbStorageError<UnifiedStoreError>> for UnifiedStoreError {
+    fn from(e: dialog_mls::lmdb_storage_provider::LmdbStorageError<UnifiedStoreError>) -> Self {
+        match e {
+            dialog_mls::lmdb_storage_provider::LmdbStorageError::Backend(backend_err) => backend_err,
+            other => UnifiedStoreError::Database(format!("MLS storage error: {:?}", other)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MlsStateType {
@@ -62,6 +72,11 @@ impl UnifiedEventStore {
             .map_err(|e| UnifiedStoreError::Database(format!("Failed to create temp dir: {}", e)))?;
         let store = Self::new(temp_dir.path(), keys)?;
         Ok((store, temp_dir))
+    }
+
+    /// Get a reference to the backend
+    pub fn backend(&self) -> Arc<LmdbBackend> {
+        Arc::clone(&self.backend)
     }
 
     pub async fn store_event(&self, event: Event) -> Result<()> {
