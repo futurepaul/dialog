@@ -173,13 +173,27 @@ impl<P: openmls_traits::OpenMlsProvider> DialogMls<P> {
             .map_err(|e| Error::UnsupportedMessage(format!("Failed to serialize group info: {}", e)))
     }
 
-    /// Deserialize group state from storage - BLOCKING MemoryStorage approach
-    fn deserialize_group_from_storage(&self, _data: &[u8]) -> Result<MlsGroup> {
-        // This method can no longer work reliably because each CLI run creates a new MemoryStorage
-        // The real solution is to not use this method for cross-session persistence
-        Err(Error::UnsupportedMessage(
-            "Cross-session group loading not supported with MemoryStorage. Groups must be managed differently.".to_string()
-        ))
+    /// Deserialize group state from storage - loads from LMDB storage
+    fn deserialize_group_from_storage(&self, data: &[u8]) -> Result<MlsGroup> {
+        // Parse the serialized state to get the group ID
+        use serde_json;
+        let state_info: serde_json::Value = serde_json::from_slice(data)
+            .map_err(|e| Error::UnsupportedMessage(format!("Failed to parse group state: {}", e)))?;
+        
+        // Extract the group ID
+        let group_id_hex = state_info.get("group_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| Error::UnsupportedMessage("Missing group_id in state".to_string()))?;
+        
+        let group_id_bytes = nostr::util::hex::decode(group_id_hex)
+            .map_err(|e| Error::UnsupportedMessage(format!("Invalid group ID hex: {}", e)))?;
+        
+        let group_id = GroupId::from_slice(&group_id_bytes);
+        
+        // Load the group from LMDB storage
+        MlsGroup::load(self.provider.storage(), &group_id)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to load group from storage: {:?}", e)))?
+            .ok_or_else(|| Error::GenericStorageError(format!("Group {} not found in storage", group_id_hex)))
     }
 
     /// Extract Nostr identity from OpenMLS credential
@@ -227,8 +241,8 @@ impl<P: openmls_traits::OpenMlsProvider> DialogMls<P> {
         }
     }
 
-    /// Check if a group exists in the current storage
-    pub fn has_group_in_memory(&self, group_id: &[u8]) -> bool {
+    /// Check if a group exists in LMDB storage
+    pub fn has_group_in_storage(&self, group_id: &[u8]) -> bool {
         let group_id_obj = GroupId::from_slice(group_id);
         // Try to load the group - if it exists, this will succeed
         matches!(MlsGroup::load(self.provider.storage(), &group_id_obj), Ok(Some(_)))

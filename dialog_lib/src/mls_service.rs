@@ -18,6 +18,15 @@ pub struct MlsService {
     keys: Keys,
 }
 
+impl std::fmt::Debug for MlsService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MlsService")
+            .field("store", &self.store)
+            .field("keys", &self.keys)
+            .finish()
+    }
+}
+
 impl MlsService {
     /// Create a new MLS service
     pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
@@ -44,7 +53,7 @@ impl MlsService {
     /// Check if a group exists in storage
     async fn ensure_group_exists(&self, group_id: &[u8]) -> Result<()> {
         // With LMDB storage, groups persist automatically
-        if self.mls.has_group_in_memory(group_id) {
+        if self.mls.has_group_in_storage(group_id) {
             return Ok(());
         }
         
@@ -293,7 +302,7 @@ mod tests {
             let service = MlsService::new(store.clone(), keys.clone());
             
             // Check if group exists
-            assert!(service.mls.has_group_in_memory(&group_id));
+            assert!(service.mls.has_group_in_storage(&group_id));
             
             // List groups should include our group
             let groups = service.list_groups().await.unwrap();

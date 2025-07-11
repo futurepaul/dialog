@@ -2,9 +2,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_textarea::TextArea;
 use tokio::sync::mpsc;
 use ratatui::widgets::ListState;
-use dialog_lib::{DialogLib, Contact, Conversation, ConnectionStatus, AppMode, AppResult, ToBech32, hex, GroupId, UiUpdate, PendingInvite};
+use dialog_lib::{DialogLib, Contact, Conversation, ConnectionStatus, AppMode, AppResult, ToBech32, hex, UiUpdate, PendingInvite, PublicKey};
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
 use chrono::{DateTime, Local};
+use std::str::FromStr;
 
 /// Helper function to format current timestamp in IRC style
 fn format_timestamp() -> String {
@@ -644,46 +645,91 @@ impl App {
                         let group_name = group_name.clone();
                         self.selection_mode = SelectionMode::None;
                         
-                        self.add_message(&format!("Creating group '{}' with {} participant(s)...", group_name, selected_contacts.len()));
-                        
-                        // Show which participants we're inviting (for observability)
-                        self.add_message_with_type("📋 Fetching key packages for:", MessageType::Info);
-                        for pubkey in &selected_contacts {
-                            let name = self.contacts.iter()
-                                .find(|c| c.pubkey == *pubkey)
-                                .map(|c| c.name.as_str())
-                                .unwrap_or("Unknown");
-                            self.add_message(&format!("    - {} ({}...{})", 
-                                name,
-                                &pubkey.to_hex()[0..8],
-                                &pubkey.to_hex()[pubkey.to_hex().len()-8..]
-                            ));
-                        }
-                        
-                        match self.dialog_lib.create_conversation(&group_name, selected_contacts).await {
-                            Ok(group_id) => {
-                                self.add_message_with_type(&format!("✅ Group '{}' created successfully!", group_name), MessageType::Success);
-                                self.add_message(&format!("Group ID: {}", group_id));
-                                self.add_message_with_type("✅ Welcome messages sent to all participants", MessageType::Success);
-                                self.add_message("");
-                                self.add_message("⚠️  EPHEMERAL MODE: Participants must accept invites during THIS session");
-                                self.add_message("    (Their key packages are only valid until they restart)");
-                                self.refresh_data().await;
+                        // Check if this is an invite operation
+                        if group_name == "invite" {
+                            if let Some(group_id) = self.active_conversation.clone() {
+                                self.add_message(&format!("Inviting {} contact(s) to group...", selected_contacts.len()));
                                 
-                                // Auto-switch to the newly created group
-                                if let Ok(()) = self.dialog_lib.switch_conversation(&group_id).await {
-                                    self.active_conversation = Some(group_id.clone());
-                                    self.add_message(&format!("📍 Auto-switched to group: {}", group_name));
+                                // Show which participants we're inviting
+                                self.add_message_with_type("📋 Inviting:", MessageType::Info);
+                                for pubkey in &selected_contacts {
+                                    let name = self.contacts.iter()
+                                        .find(|c| c.pubkey == *pubkey)
+                                        .map(|c| c.name.as_deref().unwrap_or("Unknown"))
+                                        .unwrap_or("Unknown");
+                                    self.add_message(&format!("    - {} ({}...{})", 
+                                        name,
+                                        &pubkey.to_hex()[0..8],
+                                        &pubkey.to_hex()[pubkey.to_hex().len()-8..]
+                                    ));
+                                }
+                                
+                                let group_id_bytes = hex::decode(&group_id).unwrap_or_else(|_| group_id.as_bytes().to_vec());
+                                match self.dialog_lib.add_members_to_group(&group_id_bytes, selected_contacts).await {
+                                    Ok(()) => {
+                                        self.add_message_with_type("✅ Members invited successfully!", MessageType::Success);
+                                        self.refresh_data().await;
+                                    }
+                                    Err(e) => {
+                                        self.add_message(&format!("❌ Error inviting members: {}", e));
+                                        if e.to_string().contains("key package") {
+                                            self.add_message("");
+                                            self.add_message("⚠️  This likely means:");
+                                            self.add_message("    - Participant is offline or hasn't published key packages");
+                                            self.add_message("    - They need to run /keypackage to publish key packages");
+                                        } else if e.to_string().contains("Cross-session") {
+                                            self.add_message("");
+                                            self.add_message("⚠️  Due to current MLS limitations, members can't be added in the TUI.");
+                                            self.add_message("    Please use the CLI to add members:");
+                                            self.add_message(&format!("    dialog_cli add-member {} <member_pubkey>", hex::encode(&group_id_bytes)));
+                                            self.add_message("");
+                                            self.add_message("    This is a known issue that will be fixed when persistent");
+                                            self.add_message("    MLS storage is implemented.");
+                                        }
+                                    }
                                 }
                             }
-                            Err(e) => {
-                                self.add_message(&format!("❌ Error creating group: {}", e));
-                                if e.to_string().contains("key package") {
+                        } else {
+                            // Original group creation logic
+                            self.add_message(&format!("Creating group '{}' with {} participant(s)...", group_name, selected_contacts.len()));
+                            
+                            // Show which participants we're inviting (for observability)
+                            self.add_message_with_type("📋 Fetching key packages for:", MessageType::Info);
+                            for pubkey in &selected_contacts {
+                                let name = self.contacts.iter()
+                                    .find(|c| c.pubkey == *pubkey)
+                                    .map(|c| c.name.as_deref().unwrap_or("Unknown"))
+                                    .unwrap_or("Unknown");
+                                self.add_message(&format!("    - {} ({}...{})", 
+                                    name,
+                                    &pubkey.to_hex()[0..8],
+                                    &pubkey.to_hex()[pubkey.to_hex().len()-8..]
+                                ));
+                            }
+                            
+                            match self.dialog_lib.create_conversation(&group_name, selected_contacts).await {
+                                Ok(group_id) => {
+                                    self.add_message_with_type(&format!("✅ Group '{}' created successfully!", group_name), MessageType::Success);
+                                    self.add_message(&format!("Group ID: {}", group_id));
                                     self.add_message("");
-                                    self.add_message("⚠️  EPHEMERAL MODE: This likely means:");
-                                    self.add_message("    - Participant is offline (hasn't published packages this session)");
-                                    self.add_message("    - They restarted and old packages are orphaned");
-                                    self.add_message("    - They need to run /keypackage to publish fresh ones");
+                                    self.add_message("💡 Use /invite to add members to this group");
+                                    self.add_message("");
+                                    self.refresh_data().await;
+                                    
+                                    // Auto-switch to the newly created group
+                                    if let Ok(()) = self.dialog_lib.switch_conversation(&group_id).await {
+                                        self.active_conversation = Some(group_id.clone());
+                                        self.add_message(&format!("📍 Auto-switched to group: {}", group_name));
+                                    }
+                                }
+                                Err(e) => {
+                                    self.add_message(&format!("❌ Error creating group: {}", e));
+                                    if e.to_string().contains("key package") {
+                                        self.add_message("");
+                                        self.add_message("⚠️  This likely means:");
+                                        self.add_message("    - Participant is offline or hasn't published key packages");
+                                        self.add_message("    - They need to run /keypackage to publish key packages");
+                                    }
                                 }
                             }
                         }
@@ -783,7 +829,8 @@ impl App {
                 self.add_message("/contacts - List all contacts");
                 self.add_message("/keypackage - Publish your key package (required for receiving invites)");
                 self.add_message("/refresh-keys - Publish fresh key packages (replaces old ones)");
-                self.add_message("/create <name> - Create a group (with interactive contact selection)");
+                self.add_message("/create <name> - Create a new group");
+                self.add_message("/invite [name/pubkey] - Invite contact to current group (interactive if no arg)");
                 self.add_message("/invites - Open sidebar to view and accept pending invitations");
                 self.add_message("");
                 self.add_message("Conversations:");
@@ -850,31 +897,121 @@ impl App {
                         return;
                     }
                     
-                    // Check if we have any contacts
-                    if self.contacts.is_empty() {
-                        self.add_message("❌ No contacts available. Add contacts first using /add <pubkey>");
-                        return;
-                    }
+                    self.add_message(&format!("Creating group '{}'...", group_name));
                     
-                    // Enter contact selection mode
-                    let selections = vec![false; self.contacts.len()];
-                    let mut state = ListState::default();
-                    state.select(Some(0));
-                    self.selection_mode = SelectionMode::ContactSelection {
-                        group_name,
-                        selections,
-                        state,
-                    };
-                    self.add_message("Select contacts for the group. Use arrow keys to navigate, Space to toggle, Enter to create, Esc to cancel.");
-                    self.add_message("");
-                    self.add_message_with_type("⚠️  EPHEMERAL MODE WARNING:", MessageType::Warning);
-                    self.add_message("    Make sure selected contacts are ONLINE NOW");
-                    self.add_message("    They must have published key packages THIS SESSION");
-                    self.add_message("    (Invites to old/offline key packages will fail)");
+                    // Create group without participants initially
+                    match self.dialog_lib.create_conversation(&group_name, vec![]).await {
+                        Ok(group_id) => {
+                            self.add_message_with_type(&format!("✅ Group '{}' created successfully!", group_name), MessageType::Success);
+                            self.add_message(&format!("Group ID: {}", group_id));
+                            self.add_message("");
+                            self.add_message("💡 Use /invite to add members to this group");
+                            self.refresh_data().await;
+                            
+                            // Auto-switch to the newly created group
+                            if let Ok(()) = self.dialog_lib.switch_conversation(&group_id).await {
+                                self.active_conversation = Some(group_id.clone());
+                                self.add_message(&format!("📍 Auto-switched to group: {}", group_name));
+                            }
+                        }
+                        Err(e) => {
+                            self.add_message(&format!("❌ Error creating group: {}", e));
+                        }
+                    }
                 } else {
                     self.add_message("Usage: /create <group_name>");
                     self.add_message("Example: /create Coffee Chat");
-                    self.add_message("Note: You'll be able to select participants interactively");
+                }
+            }
+            "/invite" => {
+                if let Some(group_id) = self.active_conversation.clone() {
+                    if parts.len() > 1 {
+                        let invite_target = parts[1..].join(" ");
+                        
+                        // Check if we're connected first
+                        if self.connection_status != ConnectionStatus::Connected {
+                            self.add_message("❌ Cannot invite - not connected to relay");
+                            self.add_message("Use /connect to establish a connection first");
+                            return;
+                        }
+                        
+                        // Try to parse as pubkey first
+                        if let Ok(pubkey) = PublicKey::from_str(&invite_target) {
+                            self.add_message(&format!("Inviting {} to group...", pubkey.to_bech32().unwrap_or_else(|_| invite_target.clone())));
+                            
+                            let group_id_bytes = hex::decode(&group_id).unwrap_or_else(|_| group_id.as_bytes().to_vec());
+                            match self.dialog_lib.add_members_to_group(&group_id_bytes, vec![pubkey]).await {
+                                Ok(()) => {
+                                    self.add_message_with_type("✅ Member invited successfully!", MessageType::Success);
+                                    self.refresh_data().await;
+                                }
+                                Err(e) => {
+                                    self.add_message(&format!("❌ Error inviting member: {}", e));
+                                    if e.to_string().contains("Cross-session") {
+                                        self.add_message("");
+                                        self.add_message("⚠️  Due to current MLS limitations, members can't be added in the TUI.");
+                                        self.add_message("    Please use the CLI to add members:");
+                                        self.add_message(&format!("    dialog_cli add-member {} {}", hex::encode(&group_id_bytes), pubkey.to_hex()));
+                                        self.add_message("");
+                                        self.add_message("    This is a known issue that will be fixed when persistent");
+                                        self.add_message("    MLS storage is implemented.");
+                                    }
+                                }
+                            }
+                        } else {
+                            // Try to find contact by name
+                            let matching_contact = self.contacts.iter()
+                                .find(|c| c.name.as_ref().map(|n| n.to_lowercase() == invite_target.to_lowercase()).unwrap_or(false))
+                                .cloned();
+                            
+                            if let Some(contact) = matching_contact {
+                                let pubkey = contact.pubkey;
+                                let name = contact.name.clone().unwrap_or_else(|| "Unknown".to_string());
+                                self.add_message(&format!("Inviting {} to group...", name));
+                                
+                                let group_id_bytes = hex::decode(&group_id).unwrap_or_else(|_| group_id.as_bytes().to_vec());
+                            match self.dialog_lib.add_members_to_group(&group_id_bytes, vec![pubkey]).await {
+                                    Ok(()) => {
+                                        self.add_message_with_type(&format!("✅ {} invited successfully!", name), MessageType::Success);
+                                        self.refresh_data().await;
+                                    }
+                                    Err(e) => {
+                                        self.add_message(&format!("❌ Error inviting {}: {}", name, e));
+                                        if e.to_string().contains("Cross-session") {
+                                            self.add_message("");
+                                            self.add_message("⚠️  Due to current MLS limitations, members can't be added in the TUI.");
+                                            self.add_message("    Please use the CLI to add members:");
+                                            self.add_message(&format!("    dialog_cli add-member {} {}", hex::encode(&group_id_bytes), pubkey.to_hex()));
+                                            self.add_message("");
+                                            self.add_message("    This is a known issue that will be fixed when persistent");
+                                            self.add_message("    MLS storage is implemented.");
+                                        }
+                                    }
+                                }
+                            } else {
+                                self.add_message(&format!("❌ No contact found with name '{}' and invalid public key", invite_target));
+                                self.add_message("Use /contacts to see available contacts");
+                            }
+                        }
+                    } else {
+                        // Enter contact selection mode for invite
+                        if self.contacts.is_empty() {
+                            self.add_message("❌ No contacts available. Add contacts first using /add <pubkey>");
+                            return;
+                        }
+                        
+                        let selections = vec![false; self.contacts.len()];
+                        let mut state = ListState::default();
+                        state.select(Some(0));
+                        self.selection_mode = SelectionMode::ContactSelection {
+                            group_name: "invite".to_string(), // Using group_name field to indicate invite mode
+                            selections,
+                            state,
+                        };
+                        self.add_message("Select contacts to invite. Use arrow keys to navigate, Space to toggle, Enter to invite, Esc to cancel.");
+                    }
+                } else {
+                    self.add_message("❌ No active conversation. Switch to a group first using /switch");
                 }
             }
             "/contacts" => {
@@ -888,9 +1025,10 @@ impl App {
                     // Clone contacts to avoid borrowing issues
                     let contacts = self.contacts.clone();
                     for (i, contact) in contacts.iter().enumerate() {
-                        let status = if contact.online { "online" } else { "offline" };
+                        let status = "unknown"; // Online status not tracked in new version
                         let pubkey_display = contact.pubkey.to_bech32().unwrap_or_else(|_| contact.pubkey.to_hex()[..16].to_string());
-                        self.add_message(&format!("  {}: {} ({}) - {}", i + 1, contact.name, status, pubkey_display));
+                        let name = contact.name.as_deref().unwrap_or("Unknown");
+                        self.add_message(&format!("  {}: {} ({}) - {}", i + 1, name, status, pubkey_display));
                     }
                     self.add_message("");
                 }
@@ -907,13 +1045,7 @@ impl App {
                 match self.dialog_lib.list_pending_invites().await {
                     Ok(result) => {
                         // First show any processing errors
-                        if !result.processing_errors.is_empty() {
-                            self.add_message("Processing errors encountered:");
-                            for error in &result.processing_errors {
-                                self.add_message(&format!("  {}", error));
-                            }
-                            self.add_message("");
-                        }
+                        // Processing errors are not tracked in the new version
                         
                         // Update the invites list
                         self.pending_invites_list = result.invites;
@@ -1022,11 +1154,10 @@ impl App {
                 self.add_message("Current setup:");
                 self.add_message("");
                 
-                // Add ephemeral mode warning
-                self.add_message("🔐 EPHEMERAL MODE ACTIVE");
-                self.add_message("  Storage: Memory (NostrMlsMemoryStorage)");
-                self.add_message("  HPKE Keys: Lost on restart");
-                self.add_message("  Key Packages: Fresh ones published each session");
+                // Add storage mode info
+                self.add_message("🔐 PERSISTENT MODE ACTIVE");
+                self.add_message("  Storage: LMDB (Persistent storage)");
+                self.add_message("  Groups and keys persist across restarts");
                 self.add_message("");
                 
                 self.add_message(&format!("  Working directory: {}", std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| "unknown".to_string())));
@@ -1043,9 +1174,8 @@ impl App {
                 // Show active conversation group ID if available
                 if let Some(ref active_id) = self.active_conversation {
                     if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id) {
-                        if let Some(ref group_id) = conv.group_id {
-                            self.add_message(&format!("  Active group ID: {}", hex::encode(group_id.as_slice())));
-                        }
+                        // Group ID is stored as hex in conv.id
+                        self.add_message(&format!("  Active group ID: {}", &conv.id));
                     }
                 }
                 
@@ -1147,7 +1277,7 @@ impl App {
                         self.add_message_with_type("═══ Group Information ═══", MessageType::Info);
                         self.add_message(&format!("Name: {}", conv.name));
                         self.add_message(&format!("Group ID: {}", &conv.id[0..16]));
-                        self.add_message(&format!("Type: {}", if conv.is_group { "Group Chat" } else { "Direct Message" }));
+                        self.add_message(&format!("Type: Group Chat")); // All conversations are group chats in MLS
                         self.add_message(&format!("Participants: {} members", conv.participants.len()));
                         
                         // Show participant names if we have them in contacts
@@ -1156,7 +1286,8 @@ impl App {
                             self.add_message("Members:");
                             for participant in &conv.participants {
                                 if let Some(contact) = self.contacts.iter().find(|c| &c.pubkey == participant) {
-                                    self.add_message(&format!("  • {} ({}...)", contact.name, &participant.to_hex()[0..8]));
+                                    let name = contact.name.as_deref().unwrap_or("Unknown");
+                                self.add_message(&format!("  • {} ({}...)", name, &participant.to_hex()[0..8]));
                                 } else {
                                     self.add_message(&format!("  • {}...", &participant.to_hex()[0..8]));
                                 }
@@ -1208,7 +1339,7 @@ impl App {
                 
                 // Send the message via the dialog library
                 if let Ok(bytes) = hex::decode(&conv.id) {
-                    let group_id = GroupId::from_slice(&bytes);
+                    let group_id = bytes;
                     match self.dialog_lib.send_message(&group_id, message).await {
                         Ok(()) => {
                             // Message sent successfully - no need to display confirmation
@@ -1349,17 +1480,11 @@ impl App {
         if let Some(ref active_id) = self.active_conversation {
             if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id).cloned() {
                 if let Ok(bytes) = hex::decode(&conv.id) {
-                    let group_id = GroupId::from_slice(&bytes);
+                    let group_id = bytes;
                     match self.dialog_lib.fetch_messages(&group_id).await {
                         Ok(result) => {
                             // First show any processing errors
-                            if !result.processing_errors.is_empty() {
-                                self.add_message("Processing errors encountered:");
-                                for error in &result.processing_errors {
-                                    self.add_message(&format!("  {}", error));
-                                }
-                                self.add_message("");
-                            }
+                            // Processing errors are not tracked in the new version
                             
                             // Then show the messages
                             if result.messages.is_empty() {
@@ -1374,7 +1499,7 @@ impl App {
                                     let sender_name = if own_pubkey.as_ref() == Some(&msg.sender) {
                                         "You".to_string()
                                     } else if let Some(contact) = self.contacts.iter().find(|c| c.pubkey == msg.sender) {
-                                        contact.name.clone()
+                                        contact.name.clone().unwrap_or_else(|| "Unknown".to_string())
                                     } else {
                                         format!("{}...", &msg.sender.to_hex()[0..8])
                                     };
@@ -1432,7 +1557,8 @@ impl App {
             // Selected a contact - could implement DM functionality later
             let contact_idx = self.sidebar_selection - conv_count;
             if let Some(contact) = self.contacts.get(contact_idx) {
-                self.add_message_with_type(&format!("Direct messages with {} not yet implemented", contact.name), MessageType::Warning);
+                let name = contact.name.as_deref().unwrap_or("Unknown");
+                self.add_message_with_type(&format!("Direct messages with {} not yet implemented", name), MessageType::Warning);
             }
         } else {
             // Selected an invite - show confirmation modal
@@ -1466,14 +1592,16 @@ impl App {
                     // Check if this message is for the active conversation
                     if let Some(ref active_id) = self.active_conversation {
                         if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id) {
-                            if let Some(ref conv_group_id) = conv.group_id {
+                            // Group ID is stored as hex in conv.id
+                            let conv_group_id = hex::decode(&conv.id).ok();
+                            if let Some(ref conv_group_id) = conv_group_id {
                                 if conv_group_id == &group_id {
                                     // Get sender name
                                     let own_pubkey = self.dialog_lib.get_own_pubkey().await.ok();
                                     let sender_name = if own_pubkey.as_ref() == Some(&message.sender) {
                                         "You".to_string()
                                     } else if let Some(contact) = self.contacts.iter().find(|c| c.pubkey == message.sender) {
-                                        contact.name.clone()
+                                        contact.name.clone().unwrap_or_else(|| "Unknown".to_string())
                                     } else {
                                         format!("{}...", &message.sender.to_hex()[0..8])
                                     };
@@ -1502,7 +1630,9 @@ impl App {
                     // Check if this is for the active conversation
                     if let Some(ref active_id) = self.active_conversation {
                         if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id) {
-                            if let Some(ref conv_group_id) = conv.group_id {
+                            // Group ID is stored as hex in conv.id
+                            let conv_group_id = hex::decode(&conv.id).ok();
+                            if let Some(ref conv_group_id) = conv_group_id {
                                 if conv_group_id == &group_id {
                                     // Fetch messages for the active conversation
                                     if let Err(e) = self.fetch_active_conversation_messages().await {
@@ -1563,7 +1693,8 @@ impl App {
         let conversation_info = match &self.active_conversation {
             Some(active_id) => {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id) {
-                    if conv.is_group {
+                    // All conversations are group chats in MLS
+                    if true {
                         format!("Group: {}", conv.name)
                     } else {
                         format!("Talking to {}", conv.name)

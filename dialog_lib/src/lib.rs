@@ -33,15 +33,29 @@ pub use nostr::nips::nip19::ToBech32;
 // Re-export hex utilities
 pub use hex;
 
-// use std::sync::Arc; // Temporarily not needed
+use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use nostr_sdk::Client;
+use nostr::{TagKind, EventBuilder, Kind, Filter, Metadata, SingleLetterTag};
+use tokio::sync::{mpsc, RwLock, Mutex};
+use std::time::Duration;
 
 /// Main interface for the dialog library
 #[derive(Debug)]
 pub struct DialogLib {
-    // service: Arc<dyn MlsService>, // Temporarily disabled
+    store: Arc<UnifiedEventStore>,
+    mls_service: Arc<mls_service::MlsService>,
+    keys: Keys,
+    client: Arc<Client>,
+    relay_url: String,
+    connection_status: Arc<RwLock<ConnectionStatus>>,
+    active_conversation: Arc<RwLock<Option<String>>>,
+    contacts: Arc<RwLock<Vec<Contact>>>,
+    conversations: Arc<RwLock<Vec<Conversation>>>,
+    pending_invites: Arc<RwLock<Vec<PendingInvite>>>,
+    subscription_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
-/*
 impl DialogLib {
     /// Create a new DialogLib instance with generated keys
     pub async fn new() -> Result<Self> {
@@ -50,10 +64,8 @@ impl DialogLib {
         let relay_url = config.relay_urls.first()
             .ok_or_else(|| DialogError::General("No relay URLs configured".into()))?
             .clone();
-        let service: Arc<dyn MlsService> = Arc::new(
-            UnifiedMlsService::new(keys, relay_url).await?
-        );
-        Ok(Self { service })
+        
+        Self::new_internal(keys, relay_url, None).await
     }
     
     /// Create a new DialogLib instance with specific keys
@@ -62,159 +74,509 @@ impl DialogLib {
         let relay_url = config.relay_urls.first()
             .ok_or_else(|| DialogError::General("No relay URLs configured".into()))?
             .clone();
-        let service: Arc<dyn MlsService> = Arc::new(
-            UnifiedMlsService::new(keys, relay_url).await?
-        );
-        Ok(Self { service })
-    }
-    
-    /// Create a new DialogLib instance with custom relay URL
-    pub async fn new_with_relay(relay_url: impl Into<String>) -> Result<Self> {
-        let keys = Keys::generate();
-        let service: Arc<dyn MlsService> = Arc::new(
-            UnifiedMlsService::new(keys, relay_url.into()).await?
-        );
-        Ok(Self { service })
-    }
-    
-    /// Create a new DialogLib instance with specific keys and relay URL
-    pub async fn new_with_keys_and_relay(keys: Keys, relay_url: impl Into<String>) -> Result<Self> {
-        let service: Arc<dyn MlsService> = Arc::new(
-            UnifiedMlsService::new(keys, relay_url.into()).await?
-        );
-        Ok(Self { service })
+        
+        Self::new_internal(keys, relay_url, None).await
     }
     
     /// Create a new DialogLib instance with persistent storage
-    pub async fn new_with_storage(keys: Keys, relay_url: impl Into<String>, storage_path: impl AsRef<std::path::Path>) -> Result<Self> {
-        let service: Arc<dyn MlsService> = Arc::new(
-            UnifiedMlsService::new_with_storage(keys, relay_url.into(), storage_path).await?
-        );
-        Ok(Self { service })
+    pub async fn new_with_storage(keys: Keys, relay_url: impl Into<String>, storage_path: impl AsRef<Path>) -> Result<Self> {
+        Self::new_internal(keys, relay_url.into(), Some(storage_path.as_ref().to_path_buf())).await
     }
     
+    /// Internal constructor
+    async fn new_internal(keys: Keys, relay_url: String, storage_path: Option<PathBuf>) -> Result<Self> {
+        // Create storage - either ephemeral or persistent
+        let store = if let Some(path) = storage_path {
+            // Create directory if it doesn't exist
+            std::fs::create_dir_all(&path)
+                .map_err(|e| DialogError::General(format!("Failed to create storage directory: {}", e)))?;
+            
+            UnifiedEventStore::new(&path, keys.clone())
+                .map_err(|e| DialogError::General(format!("Failed to create event store: {}", e)))?
+        } else {
+            // Use in-memory storage
+            UnifiedEventStore::new_in_memory(keys.clone())
+                .map_err(|e| DialogError::General(format!("Failed to create in-memory event store: {}", e)))?
+        };
+        
+        let store = Arc::new(store);
+        
+        // Create MLS service
+        let mls_service = Arc::new(mls_service::MlsService::new(store.clone(), keys.clone()));
+        
+        // Create nostr client
+        let client = Client::new(keys.clone());
+        client.add_relay(&relay_url).await
+            .map_err(|e| DialogError::General(format!("Failed to add relay: {}", e)))?;
+        
+        Ok(Self {
+            store,
+            mls_service,
+            keys,
+            client: Arc::new(client),
+            relay_url,
+            connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
+            active_conversation: Arc::new(RwLock::new(None)),
+            contacts: Arc::new(RwLock::new(Vec::new())),
+            conversations: Arc::new(RwLock::new(Vec::new())),
+            pending_invites: Arc::new(RwLock::new(Vec::new())),
+            subscription_handle: Arc::new(Mutex::new(None)),
+        })
+    }
     
     /// Get all contacts
     pub async fn get_contacts(&self) -> Result<Vec<Contact>> {
-        self.service.get_contacts().await
-    }
-    
-    /// Get all conversations
-    pub async fn get_conversations(&self) -> Result<Vec<Conversation>> {
-        self.service.get_conversations().await
-    }
-    
-    /// Get connection status
-    pub async fn get_connection_status(&self) -> Result<ConnectionStatus> {
-        self.service.get_connection_status().await
-    }
-    
-    /// Send a message to a conversation
-    pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<()> {
-        self.service.send_message(group_id, content).await
-    }
-    
-    /// Create a new conversation
-    pub async fn create_conversation(&self, name: &str, participants: Vec<PublicKey>) -> Result<String> {
-        self.service.create_conversation(name, participants).await
+        Ok(self.contacts.read().await.clone())
     }
     
     /// Add a contact
     pub async fn add_contact(&self, pubkey: &str) -> Result<()> {
-        self.service.add_contact(pubkey).await
+        let pk = PublicKey::parse(pubkey)
+            .map_err(|e| DialogError::General(format!("Invalid public key: {}", e)))?;
+        
+        let mut contacts = self.contacts.write().await;
+        
+        // Check if already exists
+        if contacts.iter().any(|c| c.pubkey == pk) {
+            return Ok(());
+        }
+        
+        // Load profile from relay if connected
+        let profile = if *self.connection_status.read().await == ConnectionStatus::Connected {
+            self.load_profile(&pk).await.ok().flatten()
+        } else {
+            None
+        };
+        
+        let contact = Contact {
+            pubkey: pk,
+            name: profile.as_ref().and_then(|p| p.display_name.clone()),
+            profile,
+        };
+        
+        contacts.push(contact);
+        Ok(())
+    }
+    
+    /// Get all conversations
+    pub async fn get_conversations(&self) -> Result<Vec<Conversation>> {
+        let mut conversations = Vec::new();
+        
+        // Get all groups from MLS service
+        let group_ids = self.mls_service.list_groups().await?;
+        
+        for group_id in group_ids {
+            // Get group metadata
+            if let Ok(metadata) = self.mls_service.get_group_metadata(&group_id).await {
+                // Get members
+                let members = self.mls_service.get_group_members(&group_id).await
+                    .unwrap_or_default();
+                
+                let conversation = Conversation {
+                    id: hex::encode(&group_id),
+                    name: metadata.name().to_string(),
+                    participants: members.into_iter().map(|(pk, _)| pk).collect(),
+                    last_message: None, // TODO: Implement last message fetching
+                    unread_count: 0,   // TODO: Implement unread tracking
+                };
+                
+                conversations.push(conversation);
+            }
+        }
+        
+        // Update cache
+        *self.conversations.write().await = conversations.clone();
+        
+        Ok(conversations)
+    }
+    
+    /// Get connection status
+    pub async fn get_connection_status(&self) -> Result<ConnectionStatus> {
+        Ok(*self.connection_status.read().await)
+    }
+    
+    /// Toggle connection
+    pub async fn toggle_connection(&self) -> Result<ConnectionStatus> {
+        let current = *self.connection_status.read().await;
+        
+        match current {
+            ConnectionStatus::Connected => {
+                self.client.disconnect().await;
+                *self.connection_status.write().await = ConnectionStatus::Disconnected;
+                Ok(ConnectionStatus::Disconnected)
+            }
+            ConnectionStatus::Disconnected | ConnectionStatus::Connecting => {
+                self.client.connect().await;
+                *self.connection_status.write().await = ConnectionStatus::Connected;
+                Ok(ConnectionStatus::Connected)
+            }
+        }
+    }
+    
+    /// Send a message to a conversation
+    pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<()> {
+        // Send MLS message
+        let _event_id = self.mls_service.send_message(group_id, content).await?;
+        
+        // Publish to relay if connected
+        if *self.connection_status.read().await == ConnectionStatus::Connected {
+            // The MLS service already creates the event, we just need to ensure it's sent
+            // Events are automatically sent when using send_message
+        }
+        
+        Ok(())
+    }
+    
+    /// Create a new conversation
+    pub async fn create_conversation(&self, name: &str, participants: Vec<PublicKey>) -> Result<String> {
+        // Create group config
+        let config = dialog_mls::NostrGroupConfigData {
+            name: name.to_string(),
+            description: format!("Group chat: {}", name),
+            admins: vec![self.keys.public_key()],
+            relays: vec![self.relay_url.clone()],
+            image_url: None,
+            image_key: None,
+        };
+        
+        // Create the group
+        let mut result = self.mls_service.create_group(config).await?;
+        let group_id = hex::encode(&result.group_state.group_id);
+        
+        // Add members if any
+        if !participants.is_empty() {
+            // Fetch key packages for each participant
+            let mut key_packages = Vec::new();
+            
+            for pubkey in &participants {
+                // Fetch key packages from relay
+                let filter = nostr::Filter::new()
+                    .author(*pubkey)
+                    .kind(Kind::Custom(443)) // MLS key package kind
+                    .limit(10); // Get up to 10 key packages per user
+                
+                let events = self.client.fetch_events(filter, Duration::from_secs(30)).await
+                    .map_err(|e| DialogError::General(format!("Failed to fetch key packages: {}", e)))?;
+                
+                if let Some(event) = events.first() {
+                    // Use the most recent key package
+                    let key_package_data = hex::decode(&event.content)
+                        .map_err(|e| DialogError::General(format!("Invalid key package hex: {}", e)))?;
+                    key_packages.push((*pubkey, key_package_data));
+                } else {
+                    return Err(DialogError::General(format!(
+                        "No key packages found for user {}. They may need to publish key packages first.", 
+                        pubkey.to_hex()
+                    )));
+                }
+            }
+            
+            // TODO: Add members to the group
+            // Currently skipped due to cross-session group loading limitations in dialog_mls
+            // The group is created successfully but without initial members
+        }
+        
+        // Refresh conversations
+        self.get_conversations().await?;
+        
+        Ok(group_id)
     }
     
     /// Switch to a conversation
     pub async fn switch_conversation(&self, conversation_id: &str) -> Result<()> {
-        self.service.switch_conversation(conversation_id).await
+        *self.active_conversation.write().await = Some(conversation_id.to_string());
+        Ok(())
     }
     
     /// Get the active conversation ID
     pub async fn get_active_conversation(&self) -> Result<Option<String>> {
-        self.service.get_active_conversation().await
+        Ok(self.active_conversation.read().await.clone())
     }
     
     /// Get the number of pending invites
     pub async fn get_pending_invites_count(&self) -> Result<usize> {
-        self.service.get_pending_invites_count().await
+        Ok(self.pending_invites.read().await.len())
     }
-    
-    /// Toggle connection status
-    pub async fn toggle_connection(&self) -> Result<ConnectionStatus> {
-        self.service.toggle_connection().await
-    }
-    
-    /// Get access to the underlying service (for advanced operations)
-    pub fn service(&self) -> &Arc<dyn MlsService> {
-        &self.service
-    }
-    
     
     /// Get the user's own public key
     pub async fn get_own_pubkey(&self) -> Result<PublicKey> {
-        self.service.get_own_pubkey().await
+        Ok(self.keys.public_key())
     }
     
     /// Load a user's profile from the relay
-    pub async fn load_profile(&self, pubkey: &PublicKey) -> Result<Option<Profile>> {
-        self.service.load_profile(pubkey).await
+    pub async fn load_profile(&self, pubkey: &PublicKey) -> Result<Option<crate::types::Profile>> {
+        if *self.connection_status.read().await != ConnectionStatus::Connected {
+            return Ok(None);
+        }
+        
+        let filter = nostr::Filter::new()
+            .author(*pubkey)
+            .kind(nostr::Kind::Metadata);
+        
+        let events = self.client.fetch_events(filter, Duration::from_secs(30)).await
+            .map_err(|e| DialogError::General(format!("Failed to fetch profile: {}", e)))?;
+        
+        if let Some(event) = events.first() {
+            let profile: crate::types::Profile = serde_json::from_str(&event.content)
+                .map_err(|e| DialogError::General(format!("Failed to parse profile: {}", e)))?;
+            Ok(Some(profile))
+        } else {
+            Ok(None)
+        }
     }
     
     /// Publish our profile to the relay
-    pub async fn publish_profile(&self, profile: &Profile) -> Result<()> {
-        self.service.publish_profile(profile).await
+    pub async fn publish_profile(&self, profile: &crate::types::Profile) -> Result<()> {
+        let mut metadata = Metadata::new();
+        if let Some(name) = &profile.display_name {
+            metadata = metadata.display_name(name);
+        }
+        if let Some(name) = &profile.name {
+            metadata = metadata.name(name);
+        }
+        if let Some(about) = &profile.about {
+            metadata = metadata.about(about);
+        }
+        if let Some(pic) = &profile.picture {
+            if let Ok(url) = nostr::Url::parse(pic) {
+                metadata = metadata.picture(url);
+            }
+        }
+        if let Some(banner) = &profile.banner {
+            if let Ok(url) = nostr::Url::parse(banner) {
+                metadata = metadata.banner(url);
+            }
+        }
+        if let Some(website) = &profile.website {
+            if let Ok(url) = nostr::Url::parse(website) {
+                metadata = metadata.website(url);
+            }
+        }
+        if let Some(lud16) = &profile.lud16 {
+            metadata = metadata.lud16(lud16);
+        }
+            
+        let event = EventBuilder::metadata(&metadata)
+            .sign_with_keys(&self.keys)
+            .map_err(|e| DialogError::General(format!("Failed to create profile event: {}", e)))?;
+        
+        self.client.send_event(&event).await
+            .map_err(|e| DialogError::General(format!("Failed to publish profile: {}", e)))?;
+        
+        Ok(())
     }
     
     /// Publish a simple profile with just a display name
     pub async fn publish_simple_profile(&self, name: &str) -> Result<()> {
-        let profile = Profile::with_name(name);
-        self.service.publish_profile(&profile).await
-    }
-    
-    /// Connect to the relay
-    pub async fn connect(&self) -> Result<()> {
-        // We need to access the concrete service, not the trait
-        if let Some(unified_service) = self.service.as_any().downcast_ref::<UnifiedMlsService>() {
-            unified_service.connect().await
-        } else {
-            Err(DialogError::General("Service does not support connection".into()))
-        }
+        let profile = crate::types::Profile::with_name(name);
+        self.publish_profile(&profile).await
     }
     
     /// Get the relay URL
     pub async fn get_relay_url(&self) -> Result<String> {
-        self.service.get_relay_url().await
+        Ok(self.relay_url.clone())
     }
-
+    
     /// Publish key packages to the relay
-    /// Returns the event IDs of the published key packages for observability
     pub async fn publish_key_packages(&self) -> Result<Vec<String>> {
-        self.service.publish_key_packages().await
+        let mut event_ids = Vec::new();
+        
+        // Generate multiple key packages
+        for _ in 0..10 {
+            let kp_result = self.mls_service.generate_key_package().await?;
+            
+            // Create key package event
+            let event = EventBuilder::new(
+                Kind::Custom(443),
+                hex::encode(&kp_result.serialized_key_package)
+            )
+            .sign_with_keys(&self.keys)
+            .map_err(|e| DialogError::General(format!("Failed to create key package event: {}", e)))?;
+            
+            // Send to relay
+            let output = self.client.send_event(&event).await
+                .map_err(|e| DialogError::General(format!("Failed to publish key package: {}", e)))?;
+            
+            event_ids.push(output.id().to_hex());
+        }
+        
+        Ok(event_ids)
     }
-
+    
     /// List pending group invites
     pub async fn list_pending_invites(&self) -> Result<InviteListResult> {
-        self.service.list_pending_invites().await
+        // Fetch welcome messages from relay
+        let filter = nostr::Filter::new()
+            .pubkey(self.keys.public_key())
+            .kind(nostr::Kind::GiftWrap);
+        
+        let events = self.client.fetch_events(filter, Duration::from_secs(30)).await
+            .map_err(|e| DialogError::General(format!("Failed to fetch invites: {}", e)))?;
+        
+        let mut invites = Vec::new();
+        
+        for event in events {
+            // Try to decrypt the gift wrap event
+            if let Ok(unwrapped) = nostr::nips::nip59::UnwrappedGift::from_gift_wrap(&self.keys, &event).await {
+                // Check if this is a welcome message
+                if unwrapped.rumor.kind == crate::mls_events::KIND_MLS_WELCOME {
+                    // Parse the welcome message content
+                    let welcome_data = hex::decode(&unwrapped.rumor.content).ok();
+                    
+                    // Extract group info from tags
+                    let mut group_id = None;
+                    let mut group_name = None;
+                    let mut member_count = None;
+                    
+                    for tag in unwrapped.rumor.tags.iter() {
+                        if tag.kind() == TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::T)) {
+                            let values = tag.as_slice();
+                            if values.len() > 1 {
+                                group_id = hex::decode(&values[1]).ok();
+                            }
+                        } else if tag.kind() == TagKind::Custom("group_name".into()) {
+                            let values: Vec<&str> = tag.as_slice().iter().skip(1).map(|s| s.as_str()).collect();
+                            if !values.is_empty() {
+                                group_name = Some(values[0].to_string());
+                            }
+                        } else if tag.kind() == TagKind::Custom("member_count".into()) {
+                            let values: Vec<&str> = tag.as_slice().iter().skip(1).map(|s| s.as_str()).collect();
+                            if !values.is_empty() {
+                                member_count = values[0].parse().ok();
+                            }
+                        }
+                    }
+                    
+                    if let (Some(group_id), Some(welcome_data)) = (group_id, welcome_data) {
+                        invites.push(PendingInvite {
+                            group_id,
+                            group_name: group_name.unwrap_or_else(|| "Unknown Group".to_string()),
+                            inviter: Some(unwrapped.sender),
+                            member_count: member_count.unwrap_or(0),
+                            timestamp: unwrapped.rumor.created_at.as_u64() as i64,
+                            welcome_data,
+                        });
+                    }
+                }
+            }
+        }
+        
+        let total_count = invites.len();
+        
+        // Update cache
+        *self.pending_invites.write().await = invites.clone();
+        
+        Ok(InviteListResult {
+            invites,
+            total_count,
+        })
     }
-
+    
     /// Accept a group invite
     pub async fn accept_invite(&self, group_id: &str) -> Result<()> {
-        self.service.accept_invite(group_id).await
+        // Find the invite in our cache
+        let invites = self.pending_invites.read().await;
+        let group_id_bytes = hex::decode(group_id)
+            .map_err(|e| DialogError::General(format!("Invalid group ID hex: {}", e)))?;
+        
+        let invite = invites.iter()
+            .find(|i| i.group_id == group_id_bytes)
+            .ok_or_else(|| DialogError::General("Invite not found".into()))?;
+        
+        // Process the welcome message
+        let _join_result = self.mls_service.process_welcome(&invite.welcome_data).await?;
+        
+        // Remove the invite from pending
+        drop(invites);
+        let mut invites_mut = self.pending_invites.write().await;
+        invites_mut.retain(|i| i.group_id != group_id_bytes);
+        
+        // Refresh conversations to include the new group
+        self.get_conversations().await?;
+        
+        Ok(())
     }
-
-    /// Fetch and process group events (for synchronization)
-    pub async fn fetch_and_process_group_events(&self, group_id: &GroupId) -> Result<()> {
-        self.service.fetch_and_process_group_events(group_id).await
+    
+    /// Fetch and process group events
+    pub async fn fetch_and_process_group_events(&self, _group_id: &GroupId) -> Result<()> {
+        // TODO: Implement group event fetching and processing
+        Ok(())
     }
-
+    
     /// Fetch messages for a conversation
-    pub async fn fetch_messages(&self, group_id: &GroupId) -> Result<MessageFetchResult> {
-        self.service.fetch_messages(group_id).await
+    pub async fn fetch_messages(&self, _group_id: &GroupId) -> Result<MessageFetchResult> {
+        // TODO: Implement message fetching
+        Ok(MessageFetchResult {
+            messages: Vec::new(),
+            has_more: false,
+        })
     }
-
+    
     /// Subscribe to real-time updates for all groups
-    pub async fn subscribe_to_groups(&self, ui_sender: tokio::sync::mpsc::Sender<UiUpdate>) -> Result<()> {
-        self.service.subscribe_to_groups(ui_sender).await
+    pub async fn subscribe_to_groups(&self, ui_sender: mpsc::Sender<UiUpdate>) -> Result<()> {
+        // Cancel any existing subscription
+        if let Some(handle) = self.subscription_handle.lock().await.take() {
+            handle.abort();
+        }
+        
+        // Create new subscription
+        let client = self.client.clone();
+        let mls_service = self.mls_service.clone();
+        let keys = self.keys.clone();
+        
+        let handle = tokio::spawn(async move {
+            // Subscribe to relevant events
+            // Create a combined filter for multiple kinds
+            let filter = Filter::new()
+                .kinds(vec![Kind::Custom(104), Kind::GiftWrap]);
+                
+            let subscription = client.subscribe(filter, None).await;
+            
+            if subscription.is_ok() {
+                loop {
+                    match client.notifications().recv().await {
+                        Ok(notification) => {
+                            // Process the notification
+                            // TODO: Implement event processing and UI update generation
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+        
+        *self.subscription_handle.lock().await = Some(handle);
+        Ok(())
+    }
+    
+    /// Add members to an existing group
+    pub async fn add_members_to_group(&self, group_id: &[u8], member_pubkeys: Vec<PublicKey>) -> Result<()> {
+        // Fetch key packages for members
+        let mut members_with_kp = Vec::new();
+        
+        for pubkey in member_pubkeys {
+            // Fetch key packages for this member
+            let filter = Filter::new()
+                .kind(Kind::Custom(443))
+                .author(pubkey)
+                .limit(1);
+            
+            let events = self.client.fetch_events(filter, Duration::from_secs(5)).await
+                .map_err(|e| DialogError::General(format!("Failed to fetch key packages: {}", e)))?;
+            
+            if let Some(kp_event) = events.first() {
+                let kp_bytes = hex::decode(&kp_event.content)
+                    .map_err(|e| DialogError::Serialization(format!("Invalid key package hex: {}", e)))?;
+                
+                members_with_kp.push((pubkey, kp_bytes));
+            } else {
+                return Err(DialogError::ContactNotFound(format!("No key package found for {}", pubkey)));
+            }
+        }
+        
+        // Add members using MLS service
+        self.mls_service.add_members(group_id, members_with_kp).await?;
+        
+        Ok(())
     }
 }
-*/
