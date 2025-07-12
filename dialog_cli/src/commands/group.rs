@@ -1,6 +1,6 @@
 use crate::{CliError, CliStorage};
 use dialog_mls::NostrGroupConfigData;
-use nostr::PublicKey;
+use nostr::{PublicKey, Kind};
 
 pub async fn create_group_with_members(
     storage: &CliStorage,
@@ -174,6 +174,9 @@ pub async fn add_members_to_group(
     group_id: &str,
     members: &str
 ) -> Result<(), CliError> {
+    use nostr_sdk::prelude::*;
+    use dialog_lib::types::ConnectionStatus;
+    
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
     // Parse member list (comma-separated public keys)
@@ -196,19 +199,118 @@ pub async fn add_members_to_group(
         println!("  {}", pk.to_hex());
     }
     
-    // Note: To actually add members, we need their key packages
-    // This would require fetching key packages from relays for each member
-    // For now, we show what the process would be:
+    // Check if we're connected to any relays
+    if storage.connection_status != ConnectionStatus::Connected {
+        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
+    }
     
-    println!("Note: To complete member addition, we need to:");
-    println!("1. Fetch key packages for each member from relays");
-    println!("2. Call storage.mls_service.add_members() with (pubkey, key_package) pairs");
-    println!("3. Send welcome messages to new members");
-    println!();
-    println!("Key package fetching from relays is not yet implemented in CLI.");
-    println!("This would require connecting to relays and querying for kind 104 events.");
+    // Fetch key packages for each member from relays
+    let mut members_with_key_packages = Vec::new();
+    
+    for pubkey in &member_pubkeys {
+        println!("Fetching key package for {}...", pubkey.to_hex());
+        
+        // Create filter for key package events (Kind 443)
+        let filter = Filter::new()
+            .kind(Kind::Custom(443))
+            .author(*pubkey)
+            .limit(1);
+        
+        // Fetch events with timeout
+        let timeout = std::time::Duration::from_secs(10);
+        match storage.client.fetch_events(filter, timeout).await {
+            Ok(events) => {
+                if let Some(event) = events.first() {
+                    // Extract key package data from event content
+                    match nostr::util::hex::decode(&event.content) {
+                        Ok(key_package_bytes) => {
+                            println!("  ✓ Found key package for {}", pubkey.to_hex());
+                            members_with_key_packages.push((*pubkey, key_package_bytes));
+                        }
+                        Err(e) => {
+                            println!("  ✗ Invalid key package format for {}: {}", pubkey.to_hex(), e);
+                            return Err(CliError::General(format!("Invalid key package for {}", pubkey.to_hex())));
+                        }
+                    }
+                } else {
+                    println!("  ✗ No key package found for {}", pubkey.to_hex());
+                    return Err(CliError::General(format!("No key package found for {}. User may need to publish key packages first.", pubkey.to_hex())));
+                }
+            }
+            Err(e) => {
+                println!("  ✗ Failed to fetch key package for {}: {}", pubkey.to_hex(), e);
+                return Err(CliError::General(format!("Failed to fetch key package for {}: {}", pubkey.to_hex(), e)));
+            }
+        }
+    }
+    
+    if members_with_key_packages.is_empty() {
+        return Err(CliError::General("No valid key packages found for any members".to_string()));
+    }
+    
+    println!("\nAdding {} members to MLS group...", members_with_key_packages.len());
+    
+    // Add members to the MLS group using dialog_lib
+    match storage.mls_service.add_members(&group_id_bytes, members_with_key_packages).await {
+        Ok(result) => {
+            println!("✓ Successfully added members to group");
+            println!("  Group epoch: {}", result.new_state.epoch);
+            println!("  Welcome messages to send: {}", result.welcome_messages.len());
+            
+            // Send welcome messages to new members
+            if !result.welcome_messages.is_empty() {
+                println!("\nSending welcome messages...");
+                for (recipient_pubkey, welcome_data) in result.welcome_messages {
+                    println!("  Sending welcome to {}...", recipient_pubkey.to_hex());
+                    
+                    // Create gift-wrapped welcome message (NIP-59)
+                    match create_welcome_message(&storage.keys, &recipient_pubkey, &welcome_data, group_id).await {
+                        Ok(gift_wrap_event) => {
+                            match storage.client.send_event(&gift_wrap_event).await {
+                                Ok(_) => println!("    ✓ Welcome message sent"),
+                                Err(e) => println!("    ✗ Failed to send welcome message: {}", e),
+                            }
+                        }
+                        Err(e) => println!("    ✗ Failed to create welcome message: {}", e),
+                    }
+                }
+            }
+            
+            println!("\n✓ Member addition complete!");
+        }
+        Err(e) => {
+            return Err(CliError::General(format!("Failed to add members to MLS group: {}", e)));
+        }
+    }
     
     Ok(())
+}
+
+// Helper function to create gift-wrapped welcome messages
+async fn create_welcome_message(
+    sender_keys: &nostr::Keys,
+    recipient_pubkey: &PublicKey,
+    welcome_data: &[u8],
+    group_id: &str,
+) -> Result<nostr::Event, Box<dyn std::error::Error>> {
+    use nostr::{EventBuilder, Tag, TagKind, UnsignedEvent};
+    
+    // Create the rumor (unsigned event) containing the welcome data  
+    let rumor = UnsignedEvent::new(
+        sender_keys.public_key(),
+        nostr::Timestamp::now(),
+        Kind::Custom(104), // Welcome message kind
+        vec![
+            Tag::custom(TagKind::Custom("group_id".into()), vec![group_id.to_string()]),
+            Tag::custom(TagKind::Custom("type".into()), vec!["welcome".to_string()]),
+        ],
+        nostr::util::hex::encode(welcome_data)
+    );
+    
+    // Gift wrap the rumor for the recipient
+    let gift_wrapped = EventBuilder::gift_wrap(sender_keys, recipient_pubkey, rumor, None).await?;
+    
+    Ok(gift_wrapped)
 }
 
 pub async fn remove_member_from_group(
@@ -230,5 +332,169 @@ pub async fn remove_member_from_group(
     // 3. Notifying the removed member
     
     println!("Remove member not yet implemented");
+    Ok(())
+}
+
+pub async fn list_pending_invites(storage: &CliStorage) -> Result<(), CliError> {
+    use dialog_lib::types::ConnectionStatus;
+    
+    // Check if we're connected to any relays
+    if storage.connection_status != ConnectionStatus::Connected {
+        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
+    }
+    
+    println!("Fetching pending invites...");
+    
+    // We need to create a DialogLib instance to access invite functions
+    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    
+    // Use dialog_lib's list_pending_invites function
+    match dialog_lib.list_pending_invites().await {
+        Ok(result) => {
+            if result.invites.is_empty() {
+                println!("No pending invites found");
+            } else {
+                println!("Pending invites ({}):", result.total_count);
+                for invite in result.invites {
+                    let group_id_hex = nostr::util::hex::encode(&invite.group_id);
+                    println!("\n  Group ID: {}", group_id_hex);
+                    println!("    Group Name: {}", invite.group_name);
+                    
+                    if let Some(inviter) = invite.inviter {
+                        println!("    Inviter: {}", inviter.to_hex());
+                    }
+                    
+                    println!("    Member Count: {}", invite.member_count);
+                    println!("    Welcome Message: {} bytes", invite.welcome_data.len());
+                    
+                    let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(invite.timestamp as u64);
+                    if let Ok(duration) = timestamp.duration_since(std::time::UNIX_EPOCH) {
+                        let datetime = std::time::SystemTime::UNIX_EPOCH + duration;
+                        println!("    Received: {:?}", datetime);
+                    }
+                }
+                
+                println!("\nUse 'accept-invite --group-id <hex>' to accept an invite");
+                println!("Use 'reject-invite --group-id <hex>' to reject an invite");
+            }
+        }
+        Err(e) => {
+            return Err(CliError::General(format!("Failed to list pending invites: {}", e)));
+        }
+    }
+    
+    Ok(())
+}
+
+pub async fn accept_invite(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
+    use dialog_lib::types::ConnectionStatus;
+    
+    // Check if we're connected to any relays
+    if storage.connection_status != ConnectionStatus::Connected {
+        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
+    }
+    
+    println!("Accepting invite for group: {}", group_id);
+    
+    // We need to create a DialogLib instance to access invite functions
+    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    
+    // Use dialog_lib's accept_invite function
+    match dialog_lib.accept_invite(group_id).await {
+        Ok(_) => {
+            println!("✓ Successfully accepted invite!");
+            println!("  Joined group: {}", group_id);
+            
+            // Try to get group metadata
+            let group_id_bytes = nostr::util::hex::decode(group_id)?;
+            if let Ok(metadata) = storage.mls_service.get_group_metadata(&group_id_bytes).await {
+                println!("  Group name: {}", metadata.name());
+                println!("  Group description: {}", metadata.description());
+            }
+            
+            // Get group members
+            if let Ok(members) = storage.mls_service.get_group_members(&group_id_bytes).await {
+                println!("  Group members: {}", members.len());
+                for (pubkey, leaf_index) in members.iter().take(5) { // Show first 5 members
+                    println!("    {} (leaf: {})", pubkey.to_hex(), leaf_index.u32());
+                }
+                if members.len() > 5 {
+                    println!("    ... and {} more", members.len() - 5);
+                }
+            }
+        }
+        Err(e) => {
+            return Err(CliError::General(format!("Failed to accept invite: {}", e)));
+        }
+    }
+    
+    Ok(())
+}
+
+pub async fn reject_invite(_storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
+    println!("Rejecting invite for group: {}", group_id);
+    
+    // For now, we'll just acknowledge the rejection
+    // TODO: Implement proper invite rejection in dialog_lib
+    // This could be enhanced to:
+    // 1. Remove the invite from pending list
+    // 2. Send a rejection notification to the group admin
+    // 3. Clean up any related local state
+    
+    println!("✓ Invite rejection noted for group: {}", group_id);
+    println!("Note: Full invite rejection functionality not yet implemented in dialog_lib");
+    
+    Ok(())
+}
+
+pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
+    use dialog_lib::types::ConnectionStatus;
+    
+    // Check if we're connected to any relays
+    if storage.connection_status != ConnectionStatus::Connected {
+        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
+    }
+    
+    println!("Accepting all pending invites...");
+    
+    // We need to create a DialogLib instance to access invite functions
+    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    
+    // Get list of pending invites
+    let result = match dialog_lib.list_pending_invites().await {
+        Ok(result) => result,
+        Err(e) => return Err(CliError::General(format!("Failed to list pending invites: {}", e))),
+    };
+    
+    if result.invites.is_empty() {
+        println!("No pending invites to accept");
+        return Ok(());
+    }
+    
+    println!("Found {} pending invites", result.total_count);
+    
+    let mut successful = 0;
+    let mut failed = 0;
+    
+    for invite in result.invites {
+        let group_id_hex = nostr::util::hex::encode(&invite.group_id);
+        println!("\nAccepting invite for group: {} ({})", group_id_hex, invite.group_name);
+        
+        match dialog_lib.accept_invite(&group_id_hex).await {
+            Ok(_) => {
+                println!("  ✓ Accepted");
+                successful += 1;
+            }
+            Err(e) => {
+                println!("  ✗ Failed: {}", e);
+                failed += 1;
+            }
+        }
+    }
+    
+    println!("\n--- Summary ---");
+    println!("Successfully accepted: {}", successful);
+    println!("Failed: {}", failed);
+    
     Ok(())
 }

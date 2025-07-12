@@ -431,6 +431,36 @@ async fn main() -> Result<(), CliError> {
                 .about("List all MLS groups")
         )
         .subcommand(
+            Command::new("list-invites")
+                .about("List pending group invites")
+        )
+        .subcommand(
+            Command::new("accept-invite")
+                .about("Accept a group invite")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("reject-invite")
+                .about("Reject a group invite")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("accept-all-invites")
+                .about("Accept all pending group invites")
+        )
+        .subcommand(
             Command::new("send-message")
                 .about("Send a message to a group")
                 .arg(
@@ -449,6 +479,116 @@ async fn main() -> Result<(), CliError> {
                         .help("Message content")
                         .required(true)
                 )
+        )
+        .subcommand(
+            Command::new("fetch-messages")
+                .about("Fetch messages for a group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_name("TIMESTAMP")
+                        .help("Fetch messages since timestamp (Unix seconds)")
+                )
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .value_name("NUMBER")
+                        .help("Maximum number of messages to fetch")
+                        .default_value("50")
+                )
+        )
+        .subcommand(
+            Command::new("watch")
+                .about("Watch for new messages in a group (real-time)")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("watch-all")
+                .about("Watch for new messages in all groups (real-time)")
+        )
+        .subcommand(
+            Command::new("export-messages")
+                .about("Export messages from a group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .value_name("FORMAT")
+                        .help("Export format")
+                        .value_parser(["json", "csv", "txt"])
+                        .default_value("json")
+                )
+                .arg(
+                    Arg::new("output")
+                        .long("output")
+                        .short('o')
+                        .value_name("FILE")
+                        .help("Output file (default: stdout)")
+                )
+        )
+        .subcommand(
+            Command::new("fetch-messages")
+                .about("Fetch messages from a group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .short('l')
+                        .value_name("NUMBER")
+                        .help("Maximum number of messages to fetch")
+                        .default_value("50")
+                )
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_name("TIMESTAMP")
+                        .help("Fetch messages since this timestamp (Unix timestamp)")
+                )
+        )
+        .subcommand(
+            Command::new("watch")
+                .about("Watch for new messages in a group (real-time)")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .short('g')
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("watch-all")
+                .about("Watch for new messages in all groups (real-time)")
         )
         .subcommand(
             Command::new("get-group-info")
@@ -679,6 +819,28 @@ async fn main() -> Result<(), CliError> {
             }
         }
         
+        Some(("list-invites", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            group::list_pending_invites(&storage).await?;
+        }
+        
+        Some(("accept-invite", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::accept_invite(&storage, group_id).await?;
+        }
+        
+        Some(("reject-invite", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            group::reject_invite(&storage, group_id).await?;
+        }
+        
+        Some(("accept-all-invites", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            group::accept_all_invites(&storage).await?;
+        }
+        
         Some(("send-message", sub_matches)) => {
             let group_id_hex = sub_matches.get_one::<String>("group_id").unwrap();
             let message = sub_matches.get_one::<String>("message").unwrap();
@@ -688,6 +850,48 @@ async fn main() -> Result<(), CliError> {
             
             let event_id = storage.mls_service.send_message(&group_id, message).await?;
             println!("Sent message with event ID: {}", event_id.to_hex());
+        }
+        
+        Some(("fetch-messages", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let limit = sub_matches.get_one::<String>("limit")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap_or(50);
+            let since = sub_matches.get_one::<String>("since")
+                .and_then(|s| s.parse::<i64>().ok());
+            
+            let storage = create_storage(&sk_hex).await?;
+            commands::message::fetch_messages(&storage, group_id, limit, since).await?;
+        }
+        
+        Some(("watch", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let storage = create_storage(&sk_hex).await?;
+            commands::message::watch_group(&storage, group_id).await?;
+        }
+        
+        Some(("watch-all", _)) => {
+            let storage = create_storage(&sk_hex).await?;
+            commands::message::watch_all_groups(&storage).await?;
+        }
+        
+        Some(("export-messages", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            let format = sub_matches.get_one::<String>("format").unwrap();
+            let output = sub_matches.get_one::<String>("output").map(|s| s.as_str());
+            
+            let storage = create_storage(&sk_hex).await?;
+            
+            // For now, use the fetch_messages function and format the output
+            println!("Note: Message export functionality is partially implemented");
+            println!("Using fetch_messages for now. Full export with format '{}' coming soon.", format);
+            
+            if let Some(output_file) = output {
+                println!("Would export to: {}", output_file);
+            }
+            
+            commands::message::fetch_messages(&storage, group_id, 1000, None).await?;
         }
         
         Some(("get-group-info", sub_matches)) => {
