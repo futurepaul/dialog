@@ -602,6 +602,73 @@ async fn main() -> Result<(), CliError> {
                         .required(true)
                 )
         )
+        // Debug & Diagnostics Commands
+        .subcommand(
+            Command::new("mls-tree")
+                .about("Inspect MLS tree structure for a group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("dump-group-state")
+                .about("Dump complete group state for debugging")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("verify-group")
+                .about("Verify group consistency and integrity")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("process-commits")
+                .about("Process any pending commits for a group")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("sync-group")
+                .about("Re-sync group state from relay")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
+        .subcommand(
+            Command::new("debug-tree-sync")
+                .about("Debug TreeSync errors and provide detailed diagnostics")
+                .arg(
+                    Arg::new("group_id")
+                        .long("group-id")
+                        .value_name("GROUP_ID")
+                        .help("Group ID (hex)")
+                        .required(true)
+                )
+        )
         .get_matches();
 
     match matches.subcommand() {
@@ -923,6 +990,37 @@ async fn main() -> Result<(), CliError> {
                     println!("Failed to get group info: {}", e);
                 }
             }
+        }
+        
+        // Debug & Diagnostics Commands
+        Some(("mls-tree", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            commands::debug::mls_tree(&sk_hex, group_id).await?;
+        }
+        
+        Some(("dump-group-state", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            commands::debug::dump_group_state(&sk_hex, group_id).await?;
+        }
+        
+        Some(("verify-group", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            commands::debug::verify_group(&sk_hex, group_id).await?;
+        }
+        
+        Some(("process-commits", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            commands::debug::process_commits(&sk_hex, group_id).await?;
+        }
+        
+        Some(("sync-group", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            commands::debug::sync_group(&sk_hex, group_id).await?;
+        }
+        
+        Some(("debug-tree-sync", sub_matches)) => {
+            let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            commands::debug::debug_tree_sync(&sk_hex, group_id).await?;
         }
         
         _ => {
