@@ -8,7 +8,6 @@ use dialog_lib::mls_service::MlsService;
 use dialog_lib::types::ConnectionStatus;
 
 pub struct CliStorage {
-    pub store: Arc<UnifiedEventStore>,
     pub mls_service: MlsService,
     pub keys: Keys,
     pub client: Client,
@@ -37,7 +36,6 @@ impl CliStorage {
         let client = Client::new(keys.clone());
         
         Ok(Self {
-            store,
             mls_service,
             keys,
             client,

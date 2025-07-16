@@ -1,6 +1,7 @@
 use crate::{CliError, CliStorage};
-use nostr::Keys;
+use nostr::{Keys, EventBuilder, Kind};
 use std::fs;
+use hex;
 
 pub fn generate_keys(output: Option<&str>) -> Result<(), CliError> {
     let keys = Keys::generate();
@@ -30,18 +31,46 @@ pub fn get_pubkey(storage: &CliStorage) -> Result<(), CliError> {
 pub async fn publish_keypackages(storage: &CliStorage, count: Option<u32>) -> Result<(), CliError> {
     let count = count.unwrap_or(10);
     
-    println!("Publishing {} key packages...", count);
+    // Ensure we're connected to a relay
+    let relays = storage.client.relays().await;
+    if relays.is_empty() {
+        // Add relay and connect
+        storage.client.add_relay(&storage.relay_url).await
+            .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
+        storage.client.connect().await;
+        
+        // Wait a moment for connection
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    }
+    
+    println!("Publishing {} key packages to relay: {}", count, storage.relay_url);
+    println!("Publishing as: {}", storage.keys.public_key().to_hex());
     
     for i in 0..count {
         let result = storage.mls_service.generate_key_package().await?;
-        println!("Generated key package {}/{}: {} bytes", 
+        
+        // Create key package event
+        let event = EventBuilder::new(
+            Kind::Custom(443),
+            hex::encode(&result.serialized_key_package)
+        )
+        .sign_with_keys(&storage.keys)
+        .map_err(|e| CliError::General(format!("Failed to create key package event: {}", e)))?;
+        
+        println!("  [{}] Created event ID: {}", i + 1, event.id);
+        
+        // Send to relay
+        let output = storage.client.send_event(&event).await
+            .map_err(|e| CliError::General(format!("Failed to publish key package: {}", e)))?;
+        
+        println!("  [{}] Published key package: {} bytes (Event: {})", 
             i + 1, 
-            count, 
-            result.serialized_key_package.len()
+            result.serialized_key_package.len(),
+            output.id()
         );
     }
     
-    println!("Successfully published {} key packages", count);
+    println!("✓ Successfully published {} key packages", count);
     Ok(())
 }
 

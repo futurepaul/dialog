@@ -1,5 +1,4 @@
 use crate::{CliError, CliStorage};
-use dialog_lib::MlsService;
 
 pub async fn mls_tree(secret_key: &str, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
@@ -87,7 +86,7 @@ pub async fn verify_group(secret_key: &str, group_id: &str) -> Result<(), CliErr
     println!("Verifying group consistency...");
     
     // Check MLS group metadata
-    let metadata = match storage.mls_service.get_group_metadata(&group_id_bytes).await {
+    let _metadata = match storage.mls_service.get_group_metadata(&group_id_bytes).await {
         Ok(metadata) => {
             println!("✓ Group metadata found: {}", metadata.name());
             metadata
@@ -200,7 +199,7 @@ pub async fn debug_tree_sync(secret_key: &str, group_id: &str) -> Result<(), Cli
     println!("Group ID: {}", group_id);
     
     // Get group metadata
-    let metadata = match storage.mls_service.get_group_metadata(&group_id_bytes).await {
+    let _metadata = match storage.mls_service.get_group_metadata(&group_id_bytes).await {
         Ok(metadata) => {
             println!("\nGroup: {}", metadata.name());
             metadata

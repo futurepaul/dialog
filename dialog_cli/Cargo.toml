@@ -3,6 +3,14 @@ name = "dialog_cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "dialog_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dialog_cli"
+path = "src/main.rs"
+
 [dependencies]
 dialog_lib = { path = "../dialog_lib" }
 nostr = { workspace = true }

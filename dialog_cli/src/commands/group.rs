@@ -31,7 +31,7 @@ pub async fn create_group_with_members(
     // Add members if specified
     if let Some(member_list) = members {
         println!("Adding members to group...");
-        let group_id = result.group_state.group_id;
+        let _group_id = result.group_state.group_id;
         add_members_to_group(storage, &group_id_hex, member_list).await?;
     }
     
@@ -128,8 +128,8 @@ pub async fn get_group_members(storage: &CliStorage, group_id: &str) -> Result<(
     Ok(())
 }
 
-pub async fn leave_group(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
-    let group_id_bytes = nostr::util::hex::decode(group_id)?;
+pub async fn leave_group(_storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
+    let _group_id_bytes = nostr::util::hex::decode(group_id)?;
     
     println!("Leaving group: {}", group_id);
     
@@ -204,6 +204,15 @@ pub async fn add_members_to_group(
         return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
     }
     
+    // Ensure we're connected to fetch key packages
+    let relays = storage.client.relays().await;
+    if relays.is_empty() {
+        storage.client.add_relay(&storage.relay_url).await
+            .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
+        storage.client.connect().await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    }
+    
     // Fetch key packages for each member from relays
     let mut members_with_key_packages = Vec::new();
     
@@ -216,10 +225,13 @@ pub async fn add_members_to_group(
             .author(*pubkey)
             .limit(1);
         
+        println!("  Using filter: Kind 443, Author: {}", pubkey.to_hex());
+        
         // Fetch events with timeout
         let timeout = std::time::Duration::from_secs(10);
         match storage.client.fetch_events(filter, timeout).await {
             Ok(events) => {
+                println!("  Received {} events", events.len());
                 if let Some(event) = events.first() {
                     // Extract key package data from event content
                     match nostr::util::hex::decode(&event.content) {
@@ -314,11 +326,11 @@ async fn create_welcome_message(
 }
 
 pub async fn remove_member_from_group(
-    storage: &CliStorage,
+    _storage: &CliStorage,
     group_id: &str,
     member: &str
 ) -> Result<(), CliError> {
-    let group_id_bytes = nostr::util::hex::decode(group_id)?;
+    let _group_id_bytes = nostr::util::hex::decode(group_id)?;
     
     let member_pubkey = PublicKey::from_hex(member)
         .map_err(|_| CliError::General("Invalid public key format".to_string()))?;

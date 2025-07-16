@@ -1,5 +1,19 @@
 use crate::{CliError, CliStorage};
-use dialog_lib::types::ConnectionStatus;
+use dialog_lib::types::{ConnectionStatus, Message};
+use nostr::EventId;
+
+pub async fn send_message(
+    storage: &CliStorage,
+    group_id_hex: &str,
+    message: &str
+) -> Result<EventId, CliError> {
+    let group_id = nostr::util::hex::decode(group_id_hex)?;
+    
+    let event_id = storage.mls_service.send_message(&group_id, message).await?;
+    println!("Sent message with event ID: {}", event_id.to_hex());
+    
+    Ok(event_id)
+}
 
 pub async fn fetch_messages(
     storage: &CliStorage,
@@ -63,6 +77,40 @@ pub async fn fetch_messages(
     }
     
     Ok(())
+}
+
+pub async fn fetch_messages_with_result(
+    storage: &CliStorage,
+    group_id: &str,
+    limit: usize,
+    since: Option<i64>
+) -> Result<Vec<Message>, CliError> {
+    let group_id_bytes = nostr::util::hex::decode(group_id)?;
+    
+    // We need to create a DialogLib instance to access message functions
+    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    
+    match dialog_lib.fetch_messages(&group_id_bytes).await {
+        Ok(result) => {
+            let mut messages = result.messages;
+            
+            // Filter by timestamp if specified
+            if let Some(since_timestamp) = since {
+                messages.retain(|msg| msg.timestamp >= since_timestamp);
+            }
+            
+            // Limit the number of messages
+            messages.truncate(limit);
+            
+            // Sort by timestamp (oldest first)
+            messages.sort_by_key(|msg| msg.timestamp);
+            
+            Ok(messages)
+        }
+        Err(e) => {
+            Err(CliError::General(format!("Failed to fetch messages: {}", e)))
+        }
+    }
 }
 
 pub async fn watch_group(

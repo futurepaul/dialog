@@ -10,7 +10,7 @@ mod storage;
 use storage::CliStorage;
 
 mod commands;
-use commands::{database, connection, identity, contact, group};
+use commands::{database, connection, identity, contact, group, message};
 
 #[derive(Error, Debug)]
 enum CliError {
@@ -38,15 +38,6 @@ enum CliError {
     
     #[error("Tracing error: {0}")]
     Tracing(#[from] tracing::subscriber::SetGlobalDefaultError),
-
-    #[error("Invalid hex string format")]
-    InvalidHex,
-    
-    #[error("Invalid pubkey format")]
-    InvalidPubkey,
-    
-    #[error("Group not found")]
-    GroupNotFound,
     
     #[error("MLS error: {0}")]
     Mls(#[from] dialog_mls::Error),
@@ -549,48 +540,6 @@ async fn main() -> Result<(), CliError> {
                 )
         )
         .subcommand(
-            Command::new("fetch-messages")
-                .about("Fetch messages from a group")
-                .arg(
-                    Arg::new("group_id")
-                        .long("group-id")
-                        .short('g')
-                        .value_name("GROUP_ID")
-                        .help("Group ID (hex)")
-                        .required(true)
-                )
-                .arg(
-                    Arg::new("limit")
-                        .long("limit")
-                        .short('l')
-                        .value_name("NUMBER")
-                        .help("Maximum number of messages to fetch")
-                        .default_value("50")
-                )
-                .arg(
-                    Arg::new("since")
-                        .long("since")
-                        .value_name("TIMESTAMP")
-                        .help("Fetch messages since this timestamp (Unix timestamp)")
-                )
-        )
-        .subcommand(
-            Command::new("watch")
-                .about("Watch for new messages in a group (real-time)")
-                .arg(
-                    Arg::new("group_id")
-                        .long("group-id")
-                        .short('g')
-                        .value_name("GROUP_ID")
-                        .help("Group ID (hex)")
-                        .required(true)
-                )
-        )
-        .subcommand(
-            Command::new("watch-all")
-                .about("Watch for new messages in all groups (real-time)")
-        )
-        .subcommand(
             Command::new("get-group-info")
                 .about("Get group information")
                 .arg(
@@ -912,11 +861,8 @@ async fn main() -> Result<(), CliError> {
             let group_id_hex = sub_matches.get_one::<String>("group_id").unwrap();
             let message = sub_matches.get_one::<String>("message").unwrap();
             
-            let group_id = nostr::util::hex::decode(group_id_hex)?;
             let storage = create_storage(&sk_hex).await?;
-            
-            let event_id = storage.mls_service.send_message(&group_id, message).await?;
-            println!("Sent message with event ID: {}", event_id.to_hex());
+            message::send_message(&storage, group_id_hex, message).await?;
         }
         
         Some(("fetch-messages", sub_matches)) => {
