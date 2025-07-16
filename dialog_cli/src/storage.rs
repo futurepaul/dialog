@@ -17,6 +17,10 @@ pub struct CliStorage {
 }
 
 impl CliStorage {
+    pub fn get_storage_path(&self) -> &Path {
+        &self.storage_path
+    }
+    
     pub fn new(keys: Keys) -> DialogResult<Self> {
         let storage_path = get_user_storage_path(&keys.public_key())?;
         

@@ -362,7 +362,13 @@ pub async fn list_pending_invites(storage: &CliStorage) -> Result<(), CliError> 
     println!("Fetching pending invites...");
     
     // We need to create a DialogLib instance to access invite functions
-    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+    let storage_path = storage.get_storage_path();
+    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+        storage.keys.clone(),
+        storage.relay_url.clone(),
+        storage_path
+    ).await?;
     
     // Use dialog_lib's list_pending_invites function
     match dialog_lib.list_pending_invites().await {
@@ -413,7 +419,14 @@ pub async fn accept_invite(storage: &CliStorage, group_id: &str) -> Result<(), C
     println!("Accepting invite for group: {}", group_id);
     
     // We need to create a DialogLib instance to access invite functions
-    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    // IMPORTANT: We need to use the same storage path as the MLS service
+    // to ensure the same LMDB backend is used
+    let storage_path = storage.get_storage_path();
+    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+        storage.keys.clone(),
+        storage.relay_url.clone(),
+        storage_path
+    ).await?;
     
     // First populate the cache by listing invites
     dialog_lib.list_pending_invites().await?;
@@ -477,7 +490,13 @@ pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
     println!("Accepting all pending invites...");
     
     // We need to create a DialogLib instance to access invite functions
-    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+    let storage_path = storage.get_storage_path();
+    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+        storage.keys.clone(),
+        storage.relay_url.clone(),
+        storage_path
+    ).await?;
     
     // Get list of pending invites
     let result = match dialog_lib.list_pending_invites().await {

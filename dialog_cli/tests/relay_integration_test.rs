@@ -84,7 +84,13 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     group::list_pending_invites(&bob_storage).await?;
     
     // Get the invite group ID from Bob's perspective
-    let dialog_lib = dialog_lib::DialogLib::new_with_keys(bob_storage.keys.clone()).await?;
+    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+    let storage_path = bob_storage.get_storage_path();
+    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+        bob_storage.keys.clone(),
+        bob_storage.relay_url.clone(),
+        storage_path
+    ).await?;
     let invite_result = dialog_lib.list_pending_invites().await?;
     
     if invite_result.invites.is_empty() {

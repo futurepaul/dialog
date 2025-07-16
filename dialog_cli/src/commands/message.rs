@@ -26,7 +26,13 @@ pub async fn fetch_messages(
     println!("Fetching messages for group: {}", group_id);
     
     // We need to create a DialogLib instance to access message functions
-    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+    let storage_path = storage.get_storage_path();
+    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+        storage.keys.clone(),
+        storage.relay_url.clone(),
+        storage_path
+    ).await?;
     
     match dialog_lib.fetch_messages(&group_id_bytes).await {
         Ok(result) => {
@@ -88,7 +94,13 @@ pub async fn fetch_messages_with_result(
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
     // We need to create a DialogLib instance to access message functions
-    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+    let storage_path = storage.get_storage_path();
+    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+        storage.keys.clone(),
+        storage.relay_url.clone(),
+        storage_path
+    ).await?;
     
     match dialog_lib.fetch_messages(&group_id_bytes).await {
         Ok(result) => {
@@ -144,7 +156,13 @@ pub async fn watch_group(
         tokio::select! {
             _ = interval.tick() => {
                 // Create a DialogLib instance for fetching
-                let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+                // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+                let storage_path = storage.get_storage_path();
+                let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+                    storage.keys.clone(),
+                    storage.relay_url.clone(),
+                    storage_path
+                ).await?;
                 
                 match dialog_lib.fetch_messages(&group_id_bytes).await {
                     Ok(result) => {
@@ -224,7 +242,13 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
                     let group_id_hex = nostr::util::hex::encode(group_id);
                     
                     // Create a DialogLib instance for fetching
-                    let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+                    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
+                    let storage_path = storage.get_storage_path();
+                    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
+                        storage.keys.clone(),
+                        storage.relay_url.clone(),
+                        storage_path
+                    ).await?;
                     
                     match dialog_lib.fetch_messages(group_id).await {
                         Ok(result) => {
