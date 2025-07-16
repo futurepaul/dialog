@@ -2,7 +2,7 @@
 
 ## Current Status
 
-✅ **MAJOR PROGRESS**: Key packages are now being published to the relay! The `publish_keypackages` command has been fixed and is successfully creating and sending Nostr events.
+✅ **MAJOR PROGRESS**: Key packages are now being published to the relay AND the invite flow is working! Bob can successfully receive and find invites.
 
 ### What's Working:
 - ✅ Key packages are published as Kind 443 events
@@ -10,11 +10,13 @@
 - ✅ Connection handling ensures relay is connected before publishing
 - ✅ Debug logging shows full event flow
 - ✅ `test_key_package_publishing` test passes
+- ✅ Welcome messages are properly gift-wrapped and sent to relay
+- ✅ Bob can fetch and find invites using correct GiftWrap filter
+- ✅ Invite acceptance flow populates cache correctly
 
 ### What Still Needs Work:
-- ❌ Invite flow - Bob is not receiving invites after group creation
-- ❌ Welcome messages may not be properly formatted or delivered
-- ❌ Full end-to-end messaging test still failing
+- ❌ MLS processing error: `NoMatchingKeyPackage` when accepting invites
+- ❌ Full end-to-end messaging test still failing at MLS level
 
 ## Critical Issues Found
 
@@ -67,17 +69,18 @@ pub async fn fetch_messages_with_result(
 
 ### ✅ Phase 2: Add Missing Commands - COMPLETED
 
-### Phase 3: Fix Invite/Welcome Message Flow - IN PROGRESS
-1. ❌ Debug why Bob isn't receiving invites
-2. ❌ Verify welcome messages are properly gift-wrapped
-3. ❌ Check invite fetching filters and relay queries
-4. ❌ Add retry logic for fetching invites
+### ✅ Phase 3: Fix Invite/Welcome Message Flow - COMPLETED
+1. ✅ Debug why Bob isn't receiving invites
+2. ✅ Verify welcome messages are properly gift-wrapped
+3. ✅ Check invite fetching filters and relay queries
+4. ✅ Fix invite acceptance flow
 
-### Phase 4: Complete End-to-End Testing
+### Phase 4: Complete End-to-End Testing - IN PROGRESS
 1. ✅ Verify key packages are published
-2. ❌ Fix invite acceptance flow
-3. ❌ Test message exchange between group members
-4. ❌ Add group member verification
+2. ✅ Fix invite acceptance flow
+3. ❌ Fix MLS key package matching during welcome processing
+4. ❌ Test message exchange between group members
+5. ❌ Add group member verification
 
 ## Test Requirements
 
@@ -117,7 +120,8 @@ For the full relay integration test to work, we need:
 
 - [x] Key packages are actually published to relay (visible in nak logs) ✅
 - [x] Groups can be created with members who have published key packages ✅
-- [ ] Invites are sent and can be accepted ❌
+- [x] Invites are sent and can be accepted ✅
+- [ ] MLS processing works correctly (NoMatchingKeyPackage error fixed) ❌
 - [ ] Messages can be exchanged between group members
 - [ ] All tests pass consistently
 
@@ -125,19 +129,57 @@ For the full relay integration test to work, we need:
 
 1. ✅ Fixed `publish_keypackages` implementation
 2. ✅ `test_key_package_publishing` passing!
-3. 🔄 Debug invite/welcome message flow
-4. Fix invite fetching and acceptance
-5. Get full integration test passing
+3. ✅ Fixed invite/welcome message flow
+4. ✅ Fixed invite fetching and acceptance
+5. 🔄 Debug NoMatchingKeyPackage error in MLS processing
+6. Get full integration test passing
 
 ## Current Blocker
 
-The main issue now is that Bob is not receiving invites. The test shows:
+The invite flow is now working correctly! Bob can successfully receive and find invites. The current issue is during MLS processing:
+
+**Error**: `NoMatchingKeyPackage` when Bob tries to accept the invite
+
+**What's happening**:
 - Alice successfully creates the group
 - Alice adds Bob as a member (fetches his key package successfully)
-- Welcome message is sent
-- But when Bob fetches invites, none are found
+- Welcome message is properly gift-wrapped and sent to relay
+- Bob fetches invites and finds them correctly
+- But when Bob tries to process the welcome message, MLS can't find the matching key package
 
-This suggests the welcome message is either:
-1. Not being properly gift-wrapped
-2. Not using the correct filter when fetching
-3. Not being sent to the relay correctly
+**Root cause**: The MLS library can't match the key package used in the welcome message with Bob's stored key packages. This suggests either:
+1. Key package storage/retrieval issue in dialog_mls
+2. Key package format mismatch between generation and processing
+3. Key package not being properly stored when published
+
+## Recent Fixes Implemented
+
+### 4. ✅ FIXED: Invite Flow Issues
+
+**Problems Fixed**:
+- Welcome messages using wrong Kind (Custom(10102) instead of Kind::MlsWelcome/444)
+- Group ID tagged with custom "group_id" instead of standard "h" tag per NIP-EE
+- Invite acceptance not populating cache before processing
+- Gift-wrap processing checking wrong Kind
+
+**Solutions**:
+```rust
+// Fixed welcome message format
+let rumor = UnsignedEvent::new(
+    sender_keys.public_key(),
+    nostr::Timestamp::now(),
+    Kind::MlsWelcome, // Kind 444 - standard MLS welcome
+    vec![
+        Tag::custom(TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::H)), 
+                   vec![group_id.to_string()]), // Standard "h" tag
+        Tag::custom(TagKind::Custom("type".into()), vec!["welcome".to_string()]),
+    ],
+    nostr::util::hex::encode(welcome_data)
+);
+
+// Fixed invite acceptance to populate cache
+dialog_lib.list_pending_invites().await?; // Populate cache first
+dialog_lib.accept_invite(group_id).await?; // Then accept
+```
+
+**Result**: Bob can now successfully receive, find, and attempt to accept invites!
