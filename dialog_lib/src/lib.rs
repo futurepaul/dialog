@@ -405,21 +405,37 @@ impl DialogLib {
     
     /// List pending group invites
     pub async fn list_pending_invites(&self) -> Result<InviteListResult> {
+        println!("DEBUG: Fetching invites for pubkey: {}", self.keys.public_key().to_hex());
+        
+        // Ensure we're connected
+        self.client.connect().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        
         // Fetch welcome messages from relay
         let filter = nostr::Filter::new()
             .pubkey(self.keys.public_key())
             .kind(nostr::Kind::GiftWrap);
         
+        println!("DEBUG: Using filter - pubkey: {}, kind: GiftWrap", self.keys.public_key().to_hex());
+        
         let events = self.client.fetch_events(filter, Duration::from_secs(30)).await
             .map_err(|e| DialogError::General(format!("Failed to fetch invites: {}", e)))?;
+        
+        println!("DEBUG: Found {} GiftWrap events", events.len());
         
         let mut invites = Vec::new();
         
         for event in events {
+            println!("DEBUG: Processing GiftWrap event {}", event.id);
+            
             // Try to decrypt the gift wrap event
-            if let Ok(unwrapped) = nostr::nips::nip59::UnwrappedGift::from_gift_wrap(&self.keys, &event).await {
-                // Check if this is a welcome message
-                if unwrapped.rumor.kind == crate::mls_events::KIND_MLS_WELCOME {
+            match nostr::nips::nip59::UnwrappedGift::from_gift_wrap(&self.keys, &event).await {
+                Ok(unwrapped) => {
+                    println!("DEBUG: Successfully unwrapped gift. Rumor kind: {:?}", unwrapped.rumor.kind);
+                    
+                    // Check if this is a welcome message
+                    if unwrapped.rumor.kind == Kind::MlsWelcome {
+                        println!("DEBUG: Found welcome message!");
                     // Parse the welcome message content
                     let welcome_data = hex::decode(&unwrapped.rumor.content).ok();
                     
@@ -428,11 +444,20 @@ impl DialogLib {
                     let mut group_name = None;
                     let mut member_count = None;
                     
+                    println!("DEBUG: Rumor tags: {:?}", unwrapped.rumor.tags);
+                    
                     for tag in unwrapped.rumor.tags.iter() {
-                        if tag.kind() == TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::T)) {
+                        println!("DEBUG: Processing tag: {:?}", tag);
+                        
+                        if tag.kind() == TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::H)) {
                             let values = tag.as_slice();
                             if values.len() > 1 {
                                 group_id = hex::decode(&values[1]).ok();
+                            }
+                        } else if tag.kind() == TagKind::Custom("group_id".into()) {
+                            let values: Vec<&str> = tag.as_slice().iter().skip(1).map(|s| s.as_str()).collect();
+                            if !values.is_empty() {
+                                group_id = hex::decode(values[0]).ok();
                             }
                         } else if tag.kind() == TagKind::Custom("group_name".into()) {
                             let values: Vec<&str> = tag.as_slice().iter().skip(1).map(|s| s.as_str()).collect();
@@ -447,7 +472,12 @@ impl DialogLib {
                         }
                     }
                     
+                    println!("DEBUG: group_id: {:?}, welcome_data: {} bytes", 
+                        group_id.as_ref().map(|g| hex::encode(g)), 
+                        welcome_data.as_ref().map(|w| w.len()).unwrap_or(0));
+                    
                     if let (Some(group_id), Some(welcome_data)) = (group_id, welcome_data) {
+                        println!("DEBUG: Creating pending invite for group {}", hex::encode(&group_id));
                         invites.push(PendingInvite {
                             group_id,
                             group_name: group_name.unwrap_or_else(|| "Unknown Group".to_string()),
@@ -457,6 +487,12 @@ impl DialogLib {
                             welcome_data,
                         });
                     }
+                    } else {
+                        println!("DEBUG: Not a welcome message, kind: {:?}", unwrapped.rumor.kind);
+                    }
+                }
+                Err(e) => {
+                    println!("DEBUG: Failed to unwrap gift: {}", e);
                 }
             }
         }

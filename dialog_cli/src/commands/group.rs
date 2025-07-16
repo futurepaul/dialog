@@ -278,8 +278,12 @@ pub async fn add_members_to_group(
                     // Create gift-wrapped welcome message (NIP-59)
                     match create_welcome_message(&storage.keys, &recipient_pubkey, &welcome_data, group_id).await {
                         Ok(gift_wrap_event) => {
+                            println!("    DEBUG: Created gift wrap event: {}", gift_wrap_event.id);
+                            println!("    DEBUG: Gift wrap pubkey: {}", gift_wrap_event.pubkey);
                             match storage.client.send_event(&gift_wrap_event).await {
-                                Ok(_) => println!("    ✓ Welcome message sent"),
+                                Ok(output) => {
+                                    println!("    ✓ Welcome message sent: {}", output.id());
+                                },
                                 Err(e) => println!("    ✗ Failed to send welcome message: {}", e),
                             }
                         }
@@ -305,15 +309,15 @@ async fn create_welcome_message(
     welcome_data: &[u8],
     group_id: &str,
 ) -> Result<nostr::Event, Box<dyn std::error::Error>> {
-    use nostr::{EventBuilder, Tag, TagKind, UnsignedEvent};
+    use nostr::{EventBuilder, Tag, TagKind, UnsignedEvent, SingleLetterTag};
     
     // Create the rumor (unsigned event) containing the welcome data  
     let rumor = UnsignedEvent::new(
         sender_keys.public_key(),
         nostr::Timestamp::now(),
-        Kind::Custom(104), // Welcome message kind
+        Kind::MlsWelcome, // Kind 444 - MLS Welcome message kind
         vec![
-            Tag::custom(TagKind::Custom("group_id".into()), vec![group_id.to_string()]),
+            Tag::custom(TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::H)), vec![group_id.to_string()]),
             Tag::custom(TagKind::Custom("type".into()), vec!["welcome".to_string()]),
         ],
         nostr::util::hex::encode(welcome_data)
@@ -410,6 +414,9 @@ pub async fn accept_invite(storage: &CliStorage, group_id: &str) -> Result<(), C
     
     // We need to create a DialogLib instance to access invite functions
     let dialog_lib = dialog_lib::DialogLib::new_with_keys(storage.keys.clone()).await?;
+    
+    // First populate the cache by listing invites
+    dialog_lib.list_pending_invites().await?;
     
     // Use dialog_lib's accept_invite function
     match dialog_lib.accept_invite(group_id).await {

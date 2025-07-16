@@ -83,9 +83,20 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     println!("\n=== Checking invites ===");
     group::list_pending_invites(&bob_storage).await?;
     
+    // Get the invite group ID from Bob's perspective
+    let dialog_lib = dialog_lib::DialogLib::new_with_keys(bob_storage.keys.clone()).await?;
+    let invite_result = dialog_lib.list_pending_invites().await?;
+    
+    if invite_result.invites.is_empty() {
+        return Err("No invites found for Bob".into());
+    }
+    
+    let invite_group_id = nostr::util::hex::encode(&invite_result.invites[0].group_id);
+    println!("Bob found invite for group: {}", invite_group_id);
+    
     // Bob accepts the invite
     println!("\n=== Accepting invite ===");
-    group::accept_invite(&bob_storage, &group_id_hex).await?;
+    group::accept_invite(&bob_storage, &invite_group_id).await?;
     println!("Bob accepted invite to group");
     
     // Give acceptance time to propagate and sync
