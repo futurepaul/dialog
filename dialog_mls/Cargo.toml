@@ -7,11 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-openmls = "0.6"
-openmls_traits = "0.3"
-openmls_rust_crypto = "0.3"
-openmls_memory_storage = "0.3"
-openmls_basic_credential = "0.3"
+openmls = { version = "0.6", default-features = false }
+openmls_traits = { version = "0.3", default-features = false }
+openmls_rust_crypto = { version = "0.3", default-features = false }
+openmls_memory_storage = { version = "0.3", default-features = false }
+openmls_basic_credential = { version = "0.3", default-features = false }
 tls_codec = "0.4"
 nostr = { workspace = true }
 nostr-sdk = { workspace = true }

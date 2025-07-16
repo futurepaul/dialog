@@ -4,6 +4,9 @@
 
 use dialog_mls::{DialogMls, NostrGroupConfigData};
 use nostr::{Keys, PublicKey};
+use tls_codec::Serialize as TlsSerialize;
+use openmls_traits::storage::StorageProvider;
+use openmls::prelude::*;
 
 #[test]
 fn test_dialog_mls_construction() {
@@ -89,7 +92,7 @@ fn test_group_creation_workflow() {
     };
     
     // Create group
-    let create_result = mls.create_group(&creator_identity, &kp_result.signature_keypair, config).unwrap();
+    let create_result = mls.create_group(&creator_identity, &kp_result.signature_keypair, &config).unwrap();
     
     // Verify group creation result
     assert!(!create_result.group_state.group_id.is_empty());
@@ -115,7 +118,7 @@ fn test_error_handling() {
     let kp_result = mls.generate_key_package(&identity).unwrap();
     
     let invalid_welcome = vec![0; 64];
-    let welcome_result = mls.process_welcome(&invalid_welcome, &kp_result.signature_keypair);
+    let welcome_result = mls.process_welcome(&invalid_welcome);
     assert!(welcome_result.is_err());
     
     // Test operations with invalid group state
@@ -170,7 +173,7 @@ fn test_group_config_variations() {
         image_key: None,
     };
     
-    let result1 = mls.create_group(&identity, &kp_result.signature_keypair, minimal_config);
+    let result1 = mls.create_group(&identity, &kp_result.signature_keypair, &minimal_config);
     assert!(result1.is_ok());
     
     // Test maximal config
@@ -187,7 +190,7 @@ fn test_group_config_variations() {
         image_key: Some(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
     };
     
-    let result2 = mls.create_group(&identity, &kp_result.signature_keypair, maximal_config);
+    let result2 = mls.create_group(&identity, &kp_result.signature_keypair, &maximal_config);
     assert!(result2.is_ok());
     
     // Verify different configs produce different groups
@@ -216,4 +219,141 @@ fn test_api_consistency() {
     // Both should have valid structure (can't easily test identity until extract_nostr_identity is implemented)
     assert!(mls.validate_nostr_compatibility(&parsed1).is_ok());
     assert!(mls.validate_nostr_compatibility(&parsed2).is_ok());
+}
+
+#[test]
+fn test_key_package_storage_retrieval() {
+    // Create Bob's DialogMls instance
+    let mls = DialogMls::new();
+    let bob_keys = Keys::generate();
+    let bob_identity = bob_keys.public_key();
+    
+    // Generate a key package for Bob
+    let kp_result = mls.generate_key_package(&bob_identity).unwrap();
+    
+    // Get the hash reference for the key package
+    let hash_ref = kp_result.key_package.hash_ref(mls.provider().crypto()).unwrap();
+    
+    // Try to retrieve the key package from storage using its hash reference
+    let retrieved_kp_bundle: Option<KeyPackageBundle> = mls.provider().storage().key_package(&hash_ref).unwrap();
+    
+    // Verify that the key package was found in storage
+    assert!(retrieved_kp_bundle.is_some(), "Key package should be found in storage");
+    
+    let retrieved_kp_bundle = retrieved_kp_bundle.unwrap();
+    let retrieved_kp = retrieved_kp_bundle.key_package();
+    
+    // Verify that the retrieved key package matches the original
+    assert_eq!(
+        retrieved_kp.hash_ref(mls.provider().crypto()).unwrap(),
+        hash_ref,
+        "Retrieved key package should have the same hash reference"
+    );
+    
+    // Verify that the serialized forms match
+    let retrieved_serialized = retrieved_kp.tls_serialize_detached().unwrap();
+    assert_eq!(
+        retrieved_serialized,
+        kp_result.serialized_key_package,
+        "Retrieved key package should serialize to the same bytes as original"
+    );
+    
+    // Verify that the credentials match
+    assert_eq!(
+        retrieved_kp.leaf_node().credential(),
+        kp_result.key_package.leaf_node().credential(),
+        "Retrieved key package should have the same credential"
+    );
+}
+
+#[test]
+fn test_key_package_not_found_in_storage() {
+    // Create a new DialogMls instance
+    let mls = DialogMls::new();
+    
+    // Create a dummy hash reference for a key package that doesn't exist
+    use openmls::ciphersuite::hash_ref::make_key_package_ref;
+    let dummy_hash_ref = make_key_package_ref(
+        &[1, 2, 3, 4, 5], 
+        mls.ciphersuite(), 
+        mls.provider().crypto()
+    ).unwrap();
+    
+    // Try to retrieve a non-existent key package
+    let result: Option<KeyPackageBundle> = mls.provider().storage().key_package(&dummy_hash_ref).unwrap();
+    
+    // Should return None since the key package doesn't exist
+    assert!(result.is_none(), "Non-existent key package should return None");
+}
+
+#[test]
+fn test_multiple_key_packages_in_storage() {
+    // Create a DialogMls instance
+    let mls = DialogMls::new();
+    
+    // Create multiple identities
+    let alice_keys = Keys::generate();
+    let bob_keys = Keys::generate();
+    let charlie_keys = Keys::generate();
+    
+    // Generate key packages for each identity
+    let alice_kp = mls.generate_key_package(&alice_keys.public_key()).unwrap();
+    let bob_kp = mls.generate_key_package(&bob_keys.public_key()).unwrap();
+    let charlie_kp = mls.generate_key_package(&charlie_keys.public_key()).unwrap();
+    
+    // Get hash references for each key package
+    let alice_hash_ref = alice_kp.key_package.hash_ref(mls.provider().crypto()).unwrap();
+    let bob_hash_ref = bob_kp.key_package.hash_ref(mls.provider().crypto()).unwrap();
+    let charlie_hash_ref = charlie_kp.key_package.hash_ref(mls.provider().crypto()).unwrap();
+    
+    // Verify all key packages are stored and can be retrieved
+    let retrieved_alice: Option<KeyPackageBundle> = mls.provider().storage().key_package(&alice_hash_ref).unwrap();
+    let retrieved_bob: Option<KeyPackageBundle> = mls.provider().storage().key_package(&bob_hash_ref).unwrap();
+    let retrieved_charlie: Option<KeyPackageBundle> = mls.provider().storage().key_package(&charlie_hash_ref).unwrap();
+    
+    assert!(retrieved_alice.is_some(), "Alice's key package should be found");
+    assert!(retrieved_bob.is_some(), "Bob's key package should be found");
+    assert!(retrieved_charlie.is_some(), "Charlie's key package should be found");
+    
+    // Verify the retrieved key packages match the originals
+    assert_eq!(
+        retrieved_alice.unwrap().key_package().hash_ref(mls.provider().crypto()).unwrap(),
+        alice_hash_ref,
+        "Alice's retrieved key package should match original"
+    );
+    assert_eq!(
+        retrieved_bob.unwrap().key_package().hash_ref(mls.provider().crypto()).unwrap(),
+        bob_hash_ref,
+        "Bob's retrieved key package should match original"
+    );
+    assert_eq!(
+        retrieved_charlie.unwrap().key_package().hash_ref(mls.provider().crypto()).unwrap(),
+        charlie_hash_ref,
+        "Charlie's retrieved key package should match original"
+    );
+}
+
+#[test]
+fn test_key_package_storage_isolation() {
+    // Create Bob's first DialogMls instance
+    let bob_mls_1 = DialogMls::new();
+    let bob_keys = Keys::generate();
+    let bob_identity = bob_keys.public_key();
+    
+    // Generate a key package for Bob in the first instance
+    let bob_kp = bob_mls_1.generate_key_package(&bob_identity).unwrap();
+    let bob_hash_ref = bob_kp.key_package.hash_ref(bob_mls_1.provider().crypto()).unwrap();
+    
+    // Verify the key package exists in the first instance
+    let retrieved_kp_1: Option<KeyPackageBundle> = bob_mls_1.provider().storage().key_package(&bob_hash_ref).unwrap();
+    assert!(retrieved_kp_1.is_some(), "Key package should exist in first instance");
+    
+    // Create Bob's second DialogMls instance (simulating restart/new storage)
+    let bob_mls_2 = DialogMls::new();
+    
+    // Try to retrieve the key package from the second instance
+    let retrieved_kp_2: Option<KeyPackageBundle> = bob_mls_2.provider().storage().key_package(&bob_hash_ref).unwrap();
+    
+    // Should return None since the storage is separate
+    assert!(retrieved_kp_2.is_none(), "Key package should not exist in second instance (separate storage)");
 }

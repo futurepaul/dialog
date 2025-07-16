@@ -57,6 +57,10 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
 
         // Serialize for storage/transport
         let serialized_key_package = key_package.tls_serialize_detached()?;
+        
+        // NOTE: The key package bundle is automatically stored in the OpenMLS provider
+        // when built using KeyPackage::builder().build(). The bundle contains the
+        // private keys needed to decrypt welcome messages that use this key package.
 
         Ok(KeyPackageResult {
             serialized_key_package,

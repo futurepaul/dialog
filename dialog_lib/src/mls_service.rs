@@ -185,14 +185,11 @@ impl MlsService {
         &self,
         welcome: &[u8],
     ) -> Result<JoinGroupResult> {
-        // Get signer key pair for this user
-        let kp_result = self.generate_key_package().await?;
-        
         // Process the welcome using dialog_mls
-        let result = self.mls.process_welcome(
-            welcome,
-            &kp_result.signature_keypair,
-        )?;
+        // The welcome message contains a reference to a specific key package
+        // that was previously generated and stored in the OpenMLS provider.
+        // We don't need to generate a new key package here.
+        let result = self.mls.process_welcome(welcome)?;
         
         // Store the new group state
         self.store.store_mls_group_state(&result.group_state).await?;

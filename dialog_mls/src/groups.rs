@@ -2,6 +2,7 @@
 
 use nostr::{PublicKey, RelayUrl};
 use openmls::prelude::*;
+use openmls_traits::storage::StorageProvider;
 use openmls_basic_credential::SignatureKeyPair;
 use tls_codec::{Deserialize, Serialize};
 
@@ -156,7 +157,6 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     pub fn process_welcome(
         &self,
         welcome_data: &[u8],
-        _key_package_secret: &SignatureKeyPair,
     ) -> Result<JoinGroupResult> {
         // Parse the welcome message following vendor/nostr pattern
         let (mls_group, nostr_group_data) = self.parse_serialized_welcome(welcome_data)?;
@@ -552,7 +552,7 @@ mod tests {
         let kp_result = mls.generate_key_package(&identity).unwrap();
         let config = create_test_config();
 
-        let result = mls.create_group(&identity, &kp_result.signature_keypair, config).unwrap();
+        let result = mls.create_group(&identity, &kp_result.signature_keypair, &config).unwrap();
 
         // Verify we got a valid result
         assert!(!result.group_state.group_id.is_empty());
@@ -568,7 +568,7 @@ mod tests {
         let kp_result = mls.generate_key_package(&identity).unwrap();
         let config = create_test_config();
 
-        let result = mls.create_group(&identity, &kp_result.signature_keypair, config.clone()).unwrap();
+        let result = mls.create_group(&identity, &kp_result.signature_keypair, &config.clone()).unwrap();
 
         // TODO: get_group_metadata currently fails because load_group_from_state is a placeholder
         // For now, just verify the group was created successfully
@@ -601,7 +601,7 @@ mod tests {
         let kp_result = mls.generate_key_package(&identity).unwrap();
         let config = create_test_config();
 
-        let result = mls.create_group(&identity, &kp_result.signature_keypair, config).unwrap();
+        let result = mls.create_group(&identity, &kp_result.signature_keypair, &config).unwrap();
         
         // Try to encrypt a message
         let plaintext = b"Hello, group!";
@@ -649,7 +649,7 @@ mod tests {
         
         // Try to process a dummy welcome message - this will fail due to invalid data
         let dummy_welcome = vec![0; 128];
-        let welcome_result = mls.process_welcome(&dummy_welcome, &kp_result.signature_keypair);
+        let welcome_result = mls.process_welcome(&dummy_welcome);
         
         // Expected to fail due to invalid welcome data (not a valid MLS message)
         assert!(welcome_result.is_err());

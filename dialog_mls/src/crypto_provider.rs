@@ -103,6 +103,7 @@ impl<S: StorageProvider<DIALOG_STORAGE_VERSION>> openmls_traits::OpenMlsProvider
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;

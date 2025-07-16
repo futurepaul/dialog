@@ -40,7 +40,7 @@ fn test_invalid_welcome_message_formats() {
     ];
     
     for invalid_welcome in test_cases {
-        let result = mls.process_welcome(&invalid_welcome, &kp_result.signature_keypair);
+        let result = mls.process_welcome(&invalid_welcome);
         assert!(result.is_err(), "Should fail for invalid welcome: {:?}", invalid_welcome);
     }
 }
@@ -95,7 +95,7 @@ fn test_group_creation_with_invalid_configs() {
     };
     
     // This should still work - invalid relays should be filtered out
-    let result = mls.create_group(&identity, &kp_result.signature_keypair, config_with_invalid_relay);
+    let result = mls.create_group(&identity, &kp_result.signature_keypair, &config_with_invalid_relay);
     assert!(result.is_ok(), "Should handle invalid relay URLs gracefully");
 }
 
@@ -120,7 +120,7 @@ fn test_extremely_large_inputs() {
     };
     
     // Should handle large inputs gracefully
-    let result = mls.create_group(&identity, &kp_result.signature_keypair, config);
+    let result = mls.create_group(&identity, &kp_result.signature_keypair, &config);
     assert!(result.is_ok(), "Should handle large string inputs");
     
     if let Ok(group_result) = result {
@@ -155,7 +155,7 @@ fn test_unicode_edge_cases() {
             image_key: None,
         };
         
-        let result = mls.create_group(&identity, &kp_result.signature_keypair, config);
+        let result = mls.create_group(&identity, &kp_result.signature_keypair, &config);
         assert!(result.is_ok(), "Should handle Unicode edge case: {:?}", test_string);
     }
 }
@@ -188,7 +188,7 @@ fn test_many_admins_and_relays() {
         image_key: None,
     };
     
-    let result = mls.create_group(&creator_identity, &kp_result.signature_keypair, config);
+    let result = mls.create_group(&creator_identity, &kp_result.signature_keypair, &config);
     assert!(result.is_ok(), "Should handle many admins and relays");
     
     if let Ok(group_result) = result {
@@ -252,7 +252,7 @@ fn test_error_types_and_messages() {
     let identity = keys.public_key();
     let kp_result = mls.generate_key_package(&identity).unwrap();
     
-    let invalid_welcome_result = mls.process_welcome(&vec![1, 2, 3], &kp_result.signature_keypair);
+    let invalid_welcome_result = mls.process_welcome(&vec![1, 2, 3]);
     match invalid_welcome_result {
         Err(_) => {
             // Should have appropriate error
