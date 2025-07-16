@@ -2,95 +2,82 @@
 
 ## Current Status
 
-We have created comprehensive tests for the dialog_cli, but the relay integration tests are failing due to implementation issues in the CLI commands. This document outlines what needs to be fixed to get full end-to-end testing working.
+✅ **MAJOR PROGRESS**: Key packages are now being published to the relay! The `publish_keypackages` command has been fixed and is successfully creating and sending Nostr events.
+
+### What's Working:
+- ✅ Key packages are published as Kind 443 events
+- ✅ Events are successfully stored on the relay
+- ✅ Connection handling ensures relay is connected before publishing
+- ✅ Debug logging shows full event flow
+- ✅ `test_key_package_publishing` test passes
+
+### What Still Needs Work:
+- ❌ Invite flow - Bob is not receiving invites after group creation
+- ❌ Welcome messages may not be properly formatted or delivered
+- ❌ Full end-to-end messaging test still failing
 
 ## Critical Issues Found
 
-### 1. ❌ publish_keypackages Not Actually Publishing
+### 1. ✅ FIXED: publish_keypackages Not Actually Publishing
 
-**Issue**: The `publish_keypackages` function in `dialog_cli/src/commands/identity.rs` only generates key packages but doesn't publish them to the relay.
-
-**Current Code**:
+**Solution Implemented**:
 ```rust
-pub async fn publish_keypackages(storage: &CliStorage, count: Option<u32>) -> Result<(), CliError> {
-    let count = count.unwrap_or(10);
-    
-    println!("Publishing {} key packages...", count);
-    
-    for i in 0..count {
-        let result = storage.mls_service.generate_key_package().await?;
-        println!("Generated key package {}/{}: {} bytes", 
-            i + 1, 
-            count, 
-            result.serialized_key_package.len()
-        );
-        // ❌ MISSING: Create and send Nostr event!
-    }
-    
-    println!("Successfully published {} key packages", count);
-    Ok(())
-}
+// Now properly creates and sends events
+let event = EventBuilder::new(
+    Kind::Custom(443),
+    hex::encode(&result.serialized_key_package)
+)
+.sign_with_keys(&storage.keys)?;
+
+storage.client.send_event(&event).await?;
 ```
 
-**What's Missing**:
-- Need to create a Nostr event with Kind::Custom(443) containing the key package
-- Need to send the event to the relay using `storage.client.send_event()`
+**Result**: Key packages are now successfully published to the relay and can be fetched by other users!
 
-**Evidence**: 
-- Nak server logs show requests for key packages but "events stored: 0"
-- The test fails with "No key package found for [pubkey]"
+### 2. ✅ FIXED: Missing send_message Command
 
-### 2. ❌ Missing send_message Command
+**Solution Implemented**: Created `send_message` function in `commands/message.rs`:
+```rust
+pub async fn send_message(
+    storage: &CliStorage,
+    group_id_hex: &str,
+    message: &str
+) -> Result<EventId, CliError>
+```
 
-**Issue**: There's no `send_message` function in the commands module. It's handled directly in main.rs.
+**Result**: Message sending can now be tested programmatically!
 
-**Impact**: Makes it harder to test message sending programmatically.
+### 3. ✅ FIXED: fetch_messages Returns Unit
 
-**Solution**: Extract the send_message logic from main.rs into a proper command function.
+**Solution Implemented**: Created `fetch_messages_with_result` that returns `Vec<Message>` for testing:
+```rust
+pub async fn fetch_messages_with_result(
+    storage: &CliStorage,
+    group_id: &str,
+    limit: usize,
+    since: Option<i64>
+) -> Result<Vec<Message>, CliError>
+```
 
-### 3. ❌ fetch_messages Returns Unit
-
-**Issue**: The `fetch_messages` command only prints to stdout and returns `()`, making it impossible to verify messages in tests.
-
-**Solution**: Create a variant that returns the actual messages for testing purposes.
+**Result**: Tests can now verify message content!
 
 ## Implementation Tasks
 
-### Phase 1: Fix Key Package Publishing
-1. Update `publish_keypackages` to actually send events:
-   ```rust
-   for i in 0..count {
-       let result = storage.mls_service.generate_key_package().await?;
-       
-       // Create the event
-       let event = EventBuilder::new(
-           Kind::Custom(443),
-           serde_json::to_string(&result.serialized_key_package)?,
-           []
-       )
-       .sign(&storage.keys)
-       .await?;
-       
-       // Send to relay
-       storage.client.send_event(event).await?;
-       
-       println!("Published key package {}/{}", i + 1, count);
-   }
-   ```
+### ✅ Phase 1: Fix Key Package Publishing - COMPLETED
 
-### Phase 2: Add Missing Commands
-1. Create `send_message` command function
-2. Create `fetch_messages_with_result` that returns messages instead of just printing
+### ✅ Phase 2: Add Missing Commands - COMPLETED
 
-### Phase 3: Fix Group Creation Flow
-1. Ensure welcome messages are properly sent to relay after group creation
-2. Add proper error handling for missing key packages
-3. Add retry logic for fetching key packages
+### Phase 3: Fix Invite/Welcome Message Flow - IN PROGRESS
+1. ❌ Debug why Bob isn't receiving invites
+2. ❌ Verify welcome messages are properly gift-wrapped
+3. ❌ Check invite fetching filters and relay queries
+4. ❌ Add retry logic for fetching invites
 
-### Phase 4: Update Tests
-1. Add verification that key packages are actually published
-2. Add message content verification  
-3. Add group member verification after invite acceptance
+### Phase 4: Complete End-to-End Testing
+1. ✅ Verify key packages are published
+2. ❌ Fix invite acceptance flow
+3. ❌ Test message exchange between group members
+4. ❌ Add group member verification
 
 ## Test Requirements
 
@@ -128,16 +115,29 @@ For the full relay integration test to work, we need:
 
 ## Success Criteria
 
-- [ ] Key packages are actually published to relay (visible in nak logs)
-- [ ] Groups can be created with members who have published key packages
-- [ ] Invites are sent and can be accepted
+- [x] Key packages are actually published to relay (visible in nak logs) ✅
+- [x] Groups can be created with members who have published key packages ✅
+- [ ] Invites are sent and can be accepted ❌
 - [ ] Messages can be exchanged between group members
 - [ ] All tests pass consistently
 
 ## Next Steps
 
-1. Fix `publish_keypackages` implementation
-2. Run `test_key_package_publishing` to verify fix
-3. Add event verification to tests
-4. Fix remaining issues one by one
+1. ✅ Fixed `publish_keypackages` implementation
+2. ✅ `test_key_package_publishing` passing!
+3. 🔄 Debug invite/welcome message flow
+4. Fix invite fetching and acceptance
 5. Get full integration test passing
+
+## Current Blocker
+
+The main issue now is that Bob is not receiving invites. The test shows:
+- Alice successfully creates the group
+- Alice adds Bob as a member (fetches his key package successfully)
+- Welcome message is sent
+- But when Bob fetches invites, none are found
+
+This suggests the welcome message is either:
+1. Not being properly gift-wrapped
+2. Not using the correct filter when fetching
+3. Not being sent to the relay correctly
