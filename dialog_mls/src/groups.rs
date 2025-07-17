@@ -236,26 +236,6 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         )
     }
 
-    /// Create welcome messages for new members from MlsMessageOut
-    fn create_welcome_messages_from_mls_message(
-        &self,
-        welcome_msg: &Option<MlsMessageOut>,
-        recipients: &[(PublicKey, Vec<u8>)],
-    ) -> Result<Vec<(PublicKey, Vec<u8>)>> {
-        if let Some(msg) = welcome_msg {
-            let serialized_welcome = msg.tls_serialize_detached()?;
-
-            // Create a welcome message for each recipient
-            let welcome_messages = recipients
-                .iter()
-                .map(|(pubkey, _)| Ok((pubkey.clone(), serialized_welcome.clone())))
-                .collect::<Result<Vec<_>>>()?;
-
-            Ok(welcome_messages)
-        } else {
-            Ok(vec![])
-        }
-    }
 
     /// Remove members from a group
     ///
@@ -325,29 +305,14 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         let group = self.load_group_from_state(&group_state.serialized_group)?;
 
         // Create updated extension
-        let relays: Vec<RelayUrl> = new_metadata
+        let _relays: Vec<RelayUrl> = new_metadata
             .relays
             .iter()
             .filter_map(|r| RelayUrl::parse(r).ok())
             .collect();
 
-        let group_extension = NostrGroupDataExtension::new(
-            new_metadata.name.clone(),
-            new_metadata.description.clone(),
-            new_metadata.admins.clone(),
-            relays,
-            new_metadata.image_url.clone(),
-            new_metadata.image_key.clone(),
-        );
 
-        // Create the extension for group context
-        let raw_extension = group_extension.as_raw();
-        let serialized_extension = raw_extension.tls_serialize_detached()?;
-        let unknown_extension = UnknownExtension(serialized_extension);
-        let extension = Extension::Unknown(NOSTR_GROUP_DATA_EXTENSION_TYPE, unknown_extension);
-        let extensions = Extensions::single(extension);
-
-        // TODO: Implement proper group metadata updates for OpenMLS 0.6
+        // TODO: Implement proper group metadata updates for OpenMLS 0.7
         // For now, just return a placeholder result
         
         let dummy_commit = vec![0; 32]; // Placeholder commit
@@ -659,7 +624,7 @@ mod tests {
         let keys = Keys::generate();
         let identity = keys.public_key();
         
-        let kp_result = mls.generate_key_package(&identity).unwrap();
+        let _kp_result = mls.generate_key_package(&identity).unwrap();
         
         // Try to process a dummy welcome message - this will fail due to invalid data
         let dummy_welcome = vec![0; 128];
