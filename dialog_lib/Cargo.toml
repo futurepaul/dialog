@@ -14,7 +14,7 @@ hex = "0.4.3"
 nostr.workspace = true
 dialog_mls.workspace = true
 nostr-sdk.workspace = true
-openmls_basic_credential = "0.3.0"
+openmls_basic_credential = "0.3"
 openmls = "0.6"
 rand = "0.9.1"
 serde = { version = "1.0", features = ["derive"] }
@@ -23,6 +23,7 @@ tempfile = "3.14"
 thiserror.workspace = true
 tls_codec = "0.4.2"
 tokio = { workspace = true, features = ["full"] }
+openmls_traits = "0.3"
 
 [dev-dependencies]
 tempfile = "3.14"

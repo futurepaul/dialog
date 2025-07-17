@@ -177,19 +177,33 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         &self,
         welcome_data: &[u8],
     ) -> Result<(MlsGroup, NostrGroupDataExtension)> {
+        println!("DEBUG: Parsing welcome message - {} bytes", welcome_data.len());
+        
         // Parse the MLS message
         let welcome_message_in = MlsMessageIn::tls_deserialize(&mut welcome_data.as_ref())?;
+        println!("DEBUG: Successfully deserialized MLS message");
         
         // Extract the welcome from the message
         let welcome: Welcome = match welcome_message_in.extract() {
-            MlsMessageBodyIn::Welcome(welcome) => welcome,
+            MlsMessageBodyIn::Welcome(welcome) => {
+                println!("DEBUG: Successfully extracted welcome from message");
+                welcome
+            }
             _ => return Err(Error::UnsupportedMessage("Not a welcome message".to_string())),
         };
+        
+        // Debug: Show welcome secrets
+        println!("DEBUG: Welcome has {} secrets", welcome.secrets().len());
+        for (i, secret) in welcome.secrets().iter().enumerate() {
+            println!("DEBUG: Secret {}: hash_ref = {}", i, nostr::util::hex::encode(secret.new_member().as_slice()));
+        }
         
         // Create MLS group join config
         let mls_group_config = MlsGroupJoinConfig::builder()
             .use_ratchet_tree_extension(true)
             .build();
+        
+        println!("DEBUG: Creating staged welcome...");
         
         // Create staged welcome
         let staged_welcome = StagedWelcome::new_from_welcome(

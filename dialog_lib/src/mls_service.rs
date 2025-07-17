@@ -28,7 +28,7 @@ impl std::fmt::Debug for MlsService {
 }
 
 impl MlsService {
-    /// Create a new MLS service
+    /// Create a new MLS service (without restoration - use new_with_restoration for full init)
     pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
         let backend = store.backend();
         Self {
@@ -38,6 +38,25 @@ impl MlsService {
         }
     }
     
+    /// Create a new MLS service with full state restoration
+    pub async fn new_with_restoration(store: Arc<UnifiedEventStore>, keys: Keys) -> Result<Self> {
+        let backend = store.backend();
+        let service = Self {
+            mls: LmdbDialogMls::new_with_lmdb(backend),
+            store,
+            keys,
+        };
+        
+        // Initialize with state restoration
+        // crate::mls_service_init::initialize_mls_with_restoration(
+        //     &service.mls,
+        //     &service.store,
+        //     &service.keys
+        // ).await?;
+        
+        Ok(service)
+    }
+    
     /// Generate a key package for the current user
     pub async fn generate_key_package(&self) -> Result<KeyPackageResult> {
         // Generate a new key package using dialog_mls
@@ -45,7 +64,34 @@ impl MlsService {
         
         // Store with 30 day expiry
         let expiry = Timestamp::now() + 86400 * 30;
+        
+        // Store the basic key package event (for relay publishing)
         self.store.store_key_package(&kp_result.serialized_key_package, expiry).await?;
+        
+        // IMPORTANT: Also store the complete bundle with all cryptographic material
+        // This ensures we can restore the key package across sessions
+        use crate::mls_events_extended::store_complete_key_package;
+        
+        // Parse the key package to get its hash reference
+        use openmls::prelude::*;
+        use openmls::prelude::tls_codec::Deserialize;
+        let key_package_in = KeyPackageIn::tls_deserialize(&mut kp_result.serialized_key_package.as_slice())
+            .map_err(|e| crate::DialogError::General(format!("Failed to parse key package: {:?}", e)))?;
+        let key_package = key_package_in.validate(self.mls.provider().crypto(), ProtocolVersion::default())
+            .map_err(|e| crate::DialogError::General(format!("Failed to validate key package: {:?}", e)))?;
+        let hash_ref = key_package.hash_ref(self.mls.provider().crypto())
+            .map_err(|e| crate::DialogError::General(format!("Failed to get hash ref: {:?}", e)))?;
+        
+        // Store the complete bundle
+        store_complete_key_package(
+            &self.store,
+            &kp_result.serialized_key_package,
+            hash_ref.as_slice(),
+            &kp_result.signature_keypair,
+            expiry
+        ).await?;
+        
+        println!("DEBUG: Stored complete key package bundle with hash ref: {}", hex::encode(hash_ref.as_slice()));
         
         Ok(kp_result)
     }

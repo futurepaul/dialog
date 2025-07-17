@@ -18,6 +18,7 @@ pub mod extension;
 pub mod groups;
 pub mod key_packages;
 pub mod lmdb_storage_provider;
+pub mod key_package_persistence;
 
 pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
 pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider, LmdbDialogMlsProvider};

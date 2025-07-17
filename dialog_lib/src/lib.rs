@@ -6,7 +6,9 @@ pub mod unified_store;
 // pub mod mls_processor; // Temporarily disabled for compilation
 // pub mod unified_service; // Temporarily disabled for compilation
 pub mod mls_events;
+pub mod mls_events_extended;
 pub mod mls_service;
+// pub mod mls_service_init; // Temporarily disabled for compilation
 
 #[cfg(test)]
 mod test_utils;
@@ -101,8 +103,11 @@ impl DialogLib {
         
         let store = Arc::new(store);
         
-        // Create MLS service
-        let mls_service = Arc::new(mls_service::MlsService::new(store.clone(), keys.clone()));
+        // Create MLS service with full state restoration
+        let mls_service = Arc::new(
+            mls_service::MlsService::new_with_restoration(store.clone(), keys.clone()).await
+                .map_err(|e| DialogError::General(format!("Failed to create MLS service: {}", e)))?
+        );
         
         // Create nostr client
         println!("DEBUG DialogLib: Creating client for relay: {}", relay_url);
@@ -635,18 +640,48 @@ impl DialogLib {
         let mut members_with_kp = Vec::new();
         
         for pubkey in member_pubkeys {
-            // Fetch key packages for this member
+            // Fetch key packages for this member - ensure we get the most recent one
             let filter = Filter::new()
                 .kind(Kind::Custom(443))
                 .author(pubkey)
-                .limit(1);
+                .limit(10); // Fetch more to ensure we get the most recent
             
             let events = self.client.fetch_events(filter, Duration::from_secs(5)).await
                 .map_err(|e| DialogError::General(format!("Failed to fetch key packages: {}", e)))?;
             
-            if let Some(kp_event) = events.first() {
+            // Convert to Vec and sort by created_at timestamp to ensure we get the most recent
+            let mut events_vec: Vec<_> = events.into_iter().collect();
+            events_vec.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            
+            if let Some(kp_event) = events_vec.first() {
                 let kp_bytes = hex::decode(&kp_event.content)
                     .map_err(|e| DialogError::Serialization(format!("Invalid key package hex: {}", e)))?;
+                
+                // Debug: Calculate the hash reference of the key package Alice is using
+                use openmls::prelude::*;
+                use openmls::prelude::tls_codec::Deserialize;
+                match KeyPackageIn::tls_deserialize(&mut kp_bytes.as_slice()) {
+                    Ok(key_package_in) => {
+                        // Create a crypto provider for validation
+                        let crypto_provider = dialog_mls::crypto_provider::DialogMlsProvider::new();
+                        match key_package_in.validate(
+                            crypto_provider.crypto(),
+                            ProtocolVersion::default()
+                        ) {
+                            Ok(key_package) => {
+                                match key_package.hash_ref(crypto_provider.crypto()) {
+                                    Ok(hash_ref) => {
+                                        println!("DEBUG: Alice fetched key package with hash_ref: {} (from event {})", 
+                                                 hex::encode(hash_ref.as_slice()), kp_event.id);
+                                    }
+                                    Err(e) => println!("DEBUG: Failed to get hash ref: {:?}", e),
+                                }
+                            }
+                            Err(e) => println!("DEBUG: Failed to validate key package: {:?}", e),
+                        }
+                    }
+                    Err(e) => println!("DEBUG: Failed to deserialize key package: {:?}", e),
+                }
                 
                 members_with_kp.push((pubkey, kp_bytes));
             } else {
@@ -666,20 +701,16 @@ impl DialogLib {
         for (recipient_pubkey, welcome_data) in result.welcome_messages {
             // Create the rumor (unsigned event) with welcome data
             let rumor = EventBuilder::new(
-                crate::mls_events::KIND_MLS_WELCOME,
+                Kind::MlsWelcome, // Kind 444 - standard MLS welcome
                 hex::encode(&welcome_data)
             )
             .tag(Tag::custom(
-                TagKind::Custom("t".into()),
-                vec![hex::encode(group_id)]
+                TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::H)), 
+                vec![hex::encode(group_id)] // Standard "h" tag per NIP-EE
             ))
             .tag(Tag::custom(
-                TagKind::Custom("group_name".into()),
-                vec![group_name.clone()]
-            ))
-            .tag(Tag::custom(
-                TagKind::Custom("member_count".into()),
-                vec![member_count.to_string()]
+                TagKind::Custom("type".into()),
+                vec!["welcome".to_string()]
             ))
             .build(self.keys.public_key());
             

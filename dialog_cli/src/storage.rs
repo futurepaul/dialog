@@ -36,8 +36,9 @@ impl CliStorage {
             .map_err(|e| DialogError::General(format!("Failed to create event store: {}", e)))?;
         let store = Arc::new(store);
         
-        // Create MlsService wrapping the store
-        let mls_service = MlsService::new(store.clone(), keys.clone());
+        // Create MlsService with full state restoration
+        let mls_service = MlsService::new_with_restoration(store.clone(), keys.clone()).await
+            .map_err(|e| DialogError::General(format!("Failed to create MLS service: {}", e)))?;
         
         // Create persistent DialogLib instance using the same storage path and relay
         let dialog_lib = DialogLib::new_with_storage(

@@ -92,6 +92,16 @@ impl UnifiedEventStore {
     pub fn backend(&self) -> Arc<LmdbBackend> {
         Arc::clone(&self.backend)
     }
+    
+    /// Debug utility to list all keys in MLS storage
+    pub fn debug_list_mls_keys(&self) -> Result<Vec<(String, usize)>> {
+        self.backend.debug_list_mls_keys()
+    }
+    
+    /// Get a reference to the keys
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
 
     pub async fn store_event(&self, event: Event) -> Result<()> {
         self.backend.store_event(&event)
