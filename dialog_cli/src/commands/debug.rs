@@ -3,7 +3,7 @@ use crate::{CliError, CliStorage};
 pub async fn mls_tree(secret_key: &str, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     let keys = nostr::Keys::parse(secret_key)?;
-    let storage = CliStorage::new(keys)?;
+    let storage = CliStorage::new(keys).await?;
     
     // Get group metadata first
     match storage.mls_service.get_group_metadata(&group_id_bytes).await {
@@ -36,7 +36,7 @@ pub async fn mls_tree(secret_key: &str, group_id: &str) -> Result<(), CliError> 
 pub async fn dump_group_state(secret_key: &str, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     let keys = nostr::Keys::parse(secret_key)?;
-    let storage = CliStorage::new(keys)?;
+    let storage = CliStorage::new(keys).await?;
     
     println!("=== Group State Dump ===");
     println!("Group ID: {}", group_id);
@@ -81,7 +81,7 @@ pub async fn verify_group(secret_key: &str, group_id: &str) -> Result<(), CliErr
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     let keys = nostr::Keys::parse(secret_key)?;
     let our_pubkey = keys.public_key();
-    let storage = CliStorage::new(keys)?;
+    let storage = CliStorage::new(keys).await?;
     
     println!("Verifying group consistency...");
     
@@ -123,7 +123,7 @@ pub async fn verify_group(secret_key: &str, group_id: &str) -> Result<(), CliErr
 pub async fn process_commits(secret_key: &str, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     let keys = nostr::Keys::parse(secret_key)?;
-    let storage = CliStorage::new(keys)?;
+    let storage = CliStorage::new(keys).await?;
     
     println!("Processing pending commits for group...");
     
@@ -152,7 +152,7 @@ pub async fn process_commits(secret_key: &str, group_id: &str) -> Result<(), Cli
 pub async fn sync_group(secret_key: &str, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     let keys = nostr::Keys::parse(secret_key)?;
-    let storage = CliStorage::new(keys)?;
+    let storage = CliStorage::new(keys).await?;
     
     // Check connection first
     if storage.connection_status != dialog_lib::types::ConnectionStatus::Connected {
@@ -193,7 +193,7 @@ pub async fn sync_group(secret_key: &str, group_id: &str) -> Result<(), CliError
 pub async fn debug_tree_sync(secret_key: &str, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     let keys = nostr::Keys::parse(secret_key)?;
-    let storage = CliStorage::new(keys)?;
+    let storage = CliStorage::new(keys).await?;
     
     println!("=== TreeSync Error Debugging ===");
     println!("Group ID: {}", group_id);

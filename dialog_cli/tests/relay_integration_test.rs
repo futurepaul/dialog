@@ -30,8 +30,8 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     println!("Bob pubkey: {}", bob_keys.public_key());
     
     // Create storage instances
-    let mut alice_storage = CliStorage::new(alice_keys.clone())?;
-    let mut bob_storage = CliStorage::new(bob_keys.clone())?;
+    let mut alice_storage = CliStorage::new(alice_keys.clone()).await?;
+    let mut bob_storage = CliStorage::new(bob_keys.clone()).await?;
     
     // Connect to relay
     println!("\n=== Connecting to relay ===");
@@ -84,14 +84,8 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     group::list_pending_invites(&bob_storage).await?;
     
     // Get the invite group ID from Bob's perspective
-    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-    let storage_path = bob_storage.get_storage_path();
-    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-        bob_storage.keys.clone(),
-        bob_storage.relay_url.clone(),
-        storage_path
-    ).await?;
-    let invite_result = dialog_lib.list_pending_invites().await?;
+    // Use the persistent DialogLib instance from storage
+    let invite_result = bob_storage.dialog_lib.list_pending_invites().await?;
     
     if invite_result.invites.is_empty() {
         return Err("No invites found for Bob".into());
@@ -175,8 +169,8 @@ async fn test_simple_messaging_with_relay() -> Result<(), Box<dyn std::error::Er
     println!("Bob: {}", bob_keys.public_key());
     
     // Create storage and connect
-    let mut alice_storage = CliStorage::new(alice_keys.clone())?;
-    let mut bob_storage = CliStorage::new(bob_keys.clone())?;
+    let mut alice_storage = CliStorage::new(alice_keys.clone()).await?;
+    let mut bob_storage = CliStorage::new(bob_keys.clone()).await?;
     
     connection::connect(&mut alice_storage, Some(relay_url.to_string())).await?;
     connection::connect(&mut bob_storage, Some(relay_url.to_string())).await?;

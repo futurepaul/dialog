@@ -361,17 +361,11 @@ pub async fn list_pending_invites(storage: &CliStorage) -> Result<(), CliError> 
     
     println!("Fetching pending invites...");
     
-    // We need to create a DialogLib instance to access invite functions
-    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-    let storage_path = storage.get_storage_path();
-    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-        storage.keys.clone(),
-        storage.relay_url.clone(),
-        storage_path
-    ).await?;
+    // Use the persistent DialogLib instance from storage
+    // This ensures we use the same MLS instance that created the key packages
     
     // Use dialog_lib's list_pending_invites function
-    match dialog_lib.list_pending_invites().await {
+    match storage.dialog_lib.list_pending_invites().await {
         Ok(result) => {
             if result.invites.is_empty() {
                 println!("No pending invites found");
@@ -418,21 +412,14 @@ pub async fn accept_invite(storage: &CliStorage, group_id: &str) -> Result<(), C
     
     println!("Accepting invite for group: {}", group_id);
     
-    // We need to create a DialogLib instance to access invite functions
-    // IMPORTANT: We need to use the same storage path as the MLS service
-    // to ensure the same LMDB backend is used
-    let storage_path = storage.get_storage_path();
-    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-        storage.keys.clone(),
-        storage.relay_url.clone(),
-        storage_path
-    ).await?;
+    // Use the persistent DialogLib instance from storage
+    // This ensures we use the same MLS instance that created the key packages
     
     // First populate the cache by listing invites
-    dialog_lib.list_pending_invites().await?;
+    storage.dialog_lib.list_pending_invites().await?;
     
     // Use dialog_lib's accept_invite function
-    match dialog_lib.accept_invite(group_id).await {
+    match storage.dialog_lib.accept_invite(group_id).await {
         Ok(_) => {
             println!("✓ Successfully accepted invite!");
             println!("  Joined group: {}", group_id);
@@ -489,17 +476,11 @@ pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
     
     println!("Accepting all pending invites...");
     
-    // We need to create a DialogLib instance to access invite functions
-    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-    let storage_path = storage.get_storage_path();
-    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-        storage.keys.clone(),
-        storage.relay_url.clone(),
-        storage_path
-    ).await?;
+    // Use the persistent DialogLib instance from storage
+    // This ensures we use the same MLS instance that created the key packages
     
     // Get list of pending invites
-    let result = match dialog_lib.list_pending_invites().await {
+    let result = match storage.dialog_lib.list_pending_invites().await {
         Ok(result) => result,
         Err(e) => return Err(CliError::General(format!("Failed to list pending invites: {}", e))),
     };
@@ -518,7 +499,7 @@ pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
         let group_id_hex = nostr::util::hex::encode(&invite.group_id);
         println!("\nAccepting invite for group: {} ({})", group_id_hex, invite.group_name);
         
-        match dialog_lib.accept_invite(&group_id_hex).await {
+        match storage.dialog_lib.accept_invite(&group_id_hex).await {
             Ok(_) => {
                 println!("  ✓ Accepted");
                 successful += 1;

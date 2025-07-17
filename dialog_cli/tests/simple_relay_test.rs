@@ -18,7 +18,7 @@ async fn test_key_package_publishing() -> Result<(), Box<dyn std::error::Error>>
     let alice_keys = Keys::generate();
     println!("Alice pubkey: {}", alice_keys.public_key());
     
-    let mut alice_storage = CliStorage::new(alice_keys.clone())?;
+    let mut alice_storage = CliStorage::new(alice_keys.clone()).await?;
     
     // Connect to relay
     connection::connect(&mut alice_storage, Some(relay_url.to_string())).await?;
@@ -51,7 +51,7 @@ async fn test_group_creation_only() -> Result<(), Box<dyn std::error::Error>> {
     let alice_keys = Keys::generate();
     println!("Alice pubkey: {}", alice_keys.public_key());
     
-    let mut alice_storage = CliStorage::new(alice_keys.clone())?;
+    let mut alice_storage = CliStorage::new(alice_keys.clone()).await?;
     
     // Connect to relay
     connection::connect(&mut alice_storage, Some(relay_url.to_string())).await?;

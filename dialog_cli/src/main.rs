@@ -80,7 +80,7 @@ fn get_secret_key(key_arg: &str) -> Result<String, CliError> {
 
 async fn create_storage(sk_hex: &str) -> Result<CliStorage, CliError> {
     let keys = Keys::parse(sk_hex)?;
-    Ok(CliStorage::new(keys)?)
+    Ok(CliStorage::new(keys).await?)
 }
 
 #[tokio::main]

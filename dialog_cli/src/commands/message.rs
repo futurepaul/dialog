@@ -25,16 +25,10 @@ pub async fn fetch_messages(
     
     println!("Fetching messages for group: {}", group_id);
     
-    // We need to create a DialogLib instance to access message functions
-    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-    let storage_path = storage.get_storage_path();
-    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-        storage.keys.clone(),
-        storage.relay_url.clone(),
-        storage_path
-    ).await?;
+    // Use the persistent DialogLib instance from storage
+    // This ensures we use the same MLS instance that created the key packages
     
-    match dialog_lib.fetch_messages(&group_id_bytes).await {
+    match storage.dialog_lib.fetch_messages(&group_id_bytes).await {
         Ok(result) => {
             if result.messages.is_empty() {
                 println!("No messages found in this group");
@@ -93,16 +87,10 @@ pub async fn fetch_messages_with_result(
 ) -> Result<Vec<Message>, CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
-    // We need to create a DialogLib instance to access message functions
-    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-    let storage_path = storage.get_storage_path();
-    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-        storage.keys.clone(),
-        storage.relay_url.clone(),
-        storage_path
-    ).await?;
+    // Use the persistent DialogLib instance from storage
+    // This ensures we use the same MLS instance that created the key packages
     
-    match dialog_lib.fetch_messages(&group_id_bytes).await {
+    match storage.dialog_lib.fetch_messages(&group_id_bytes).await {
         Ok(result) => {
             let mut messages = result.messages;
             
@@ -155,16 +143,10 @@ pub async fn watch_group(
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                // Create a DialogLib instance for fetching
-                // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-                let storage_path = storage.get_storage_path();
-                let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-                    storage.keys.clone(),
-                    storage.relay_url.clone(),
-                    storage_path
-                ).await?;
+                // Use the persistent DialogLib instance from storage
+                // This ensures we use the same MLS instance that created the key packages
                 
-                match dialog_lib.fetch_messages(&group_id_bytes).await {
+                match storage.dialog_lib.fetch_messages(&group_id_bytes).await {
                     Ok(result) => {
                         if result.messages.len() > last_message_count {
                             // New messages found
@@ -241,16 +223,10 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
                 for group_id in &groups {
                     let group_id_hex = nostr::util::hex::encode(group_id);
                     
-                    // Create a DialogLib instance for fetching
-                    // IMPORTANT: Use same storage path as MLS service to ensure same LMDB backend
-                    let storage_path = storage.get_storage_path();
-                    let dialog_lib = dialog_lib::DialogLib::new_with_storage(
-                        storage.keys.clone(),
-                        storage.relay_url.clone(),
-                        storage_path
-                    ).await?;
+                    // Use the persistent DialogLib instance from storage
+                    // This ensures we use the same MLS instance that created the key packages
                     
-                    match dialog_lib.fetch_messages(group_id).await {
+                    match storage.dialog_lib.fetch_messages(group_id).await {
                         Ok(result) => {
                             let last_count = last_message_counts.get(&group_id_hex).copied().unwrap_or(0);
                             
