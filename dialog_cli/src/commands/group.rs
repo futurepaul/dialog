@@ -205,11 +205,11 @@ pub async fn add_members_to_group(
     }
     
     // Ensure we're connected to fetch key packages
-    let relays = storage.client.relays().await;
+    let relays = storage.dialog_lib.client().relays().await;
     if relays.is_empty() {
-        storage.client.add_relay(&storage.relay_url).await
+        storage.dialog_lib.client().add_relay(&storage.relay_url).await
             .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
-        storage.client.connect().await;
+        storage.dialog_lib.client().connect().await;
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
     }
     
@@ -229,7 +229,7 @@ pub async fn add_members_to_group(
         
         // Fetch events with timeout
         let timeout = std::time::Duration::from_secs(10);
-        match storage.client.fetch_events(filter, timeout).await {
+        match storage.dialog_lib.client().fetch_events(filter, timeout).await {
             Ok(events) => {
                 println!("  Received {} events", events.len());
                 if let Some(event) = events.first() {
@@ -280,11 +280,23 @@ pub async fn add_members_to_group(
                         Ok(gift_wrap_event) => {
                             println!("    DEBUG: Created gift wrap event: {}", gift_wrap_event.id);
                             println!("    DEBUG: Gift wrap pubkey: {}", gift_wrap_event.pubkey);
-                            match storage.client.send_event(&gift_wrap_event).await {
+                            
+                            // Check relay status before sending from CLI
+                            let relays = storage.dialog_lib.client().relays().await;
+                            println!("    DEBUG: CLI sending via DialogLib client - {} relay(s)", relays.len());
+                            for (url, info) in &relays {
+                                println!("    DEBUG: CLI relay {} status: {:?}", url, info.status());
+                            }
+                            
+                            match storage.dialog_lib.client().send_event(&gift_wrap_event).await {
                                 Ok(output) => {
                                     println!("    ✓ Welcome message sent: {}", output.id());
+                                    println!("    DEBUG: CLI send success details: {:?}", output);
                                 },
-                                Err(e) => println!("    ✗ Failed to send welcome message: {}", e),
+                                Err(e) => {
+                                    println!("    ✗ Failed to send welcome message: {}", e);
+                                    println!("    DEBUG: CLI send failed with error: {}", e);
+                                },
                             }
                         }
                         Err(e) => println!("    ✗ Failed to create welcome message: {}", e),

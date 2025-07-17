@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use home::home_dir;
 use nostr::{PublicKey, Keys};
-use nostr_sdk::prelude::*;
 use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib};
 use dialog_lib::mls_service::MlsService;
 use dialog_lib::types::ConnectionStatus;
@@ -11,7 +10,6 @@ pub struct CliStorage {
     pub mls_service: MlsService,
     pub dialog_lib: DialogLib,  // Persistent DialogLib instance
     pub keys: Keys,
-    pub client: Client,
     pub relay_url: String,
     pub connection_status: ConnectionStatus,
     storage_path: PathBuf,
@@ -23,6 +21,10 @@ impl CliStorage {
     }
     
     pub async fn new(keys: Keys) -> DialogResult<Self> {
+        Self::new_with_relay(keys, "wss://relay.primal.net".to_string()).await
+    }
+    
+    pub async fn new_with_relay(keys: Keys, relay_url: String) -> DialogResult<Self> {
         let storage_path = get_user_storage_path(&keys.public_key())?;
         
         // Create directory if it doesn't exist
@@ -37,22 +39,18 @@ impl CliStorage {
         // Create MlsService wrapping the store
         let mls_service = MlsService::new(store.clone(), keys.clone());
         
-        // Create persistent DialogLib instance using the same storage path
+        // Create persistent DialogLib instance using the same storage path and relay
         let dialog_lib = DialogLib::new_with_storage(
             keys.clone(),
-            "wss://relay.primal.net".to_string(),
+            relay_url.clone(),
             &storage_path
         ).await?;
-        
-        // Create Nostr client
-        let client = Client::new(keys.clone());
         
         Ok(Self {
             mls_service,
             dialog_lib,
             keys,
-            client,
-            relay_url: "wss://relay.primal.net".to_string(),
+            relay_url,
             connection_status: ConnectionStatus::Disconnected,
             storage_path,
         })

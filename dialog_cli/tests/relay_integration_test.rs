@@ -29,9 +29,9 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     println!("Alice pubkey: {}", alice_keys.public_key());
     println!("Bob pubkey: {}", bob_keys.public_key());
     
-    // Create storage instances
-    let mut alice_storage = CliStorage::new(alice_keys.clone()).await?;
-    let mut bob_storage = CliStorage::new(bob_keys.clone()).await?;
+    // Create storage instances with the test relay URL
+    let mut alice_storage = CliStorage::new_with_relay(alice_keys.clone(), relay_url.to_string()).await?;
+    let mut bob_storage = CliStorage::new_with_relay(bob_keys.clone(), relay_url.to_string()).await?;
     
     // Connect to relay
     println!("\n=== Connecting to relay ===");
@@ -50,7 +50,33 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     println!("Bob published 10 key packages");
     
     // Give key packages time to propagate
-    sleep(Duration::from_secs(5)).await;
+    println!("DEBUG: Waiting 10 seconds for key packages to propagate on relay...");
+    sleep(Duration::from_secs(10)).await;
+    
+    // Verify key packages are actually on the relay
+    println!("\n=== Verifying key packages on relay ===");
+    
+    // Check Alice's key packages
+    let alice_filter = nostr::Filter::new()
+        .author(alice_keys.public_key())
+        .kind(nostr::Kind::Custom(443))
+        .limit(10);
+    
+    let alice_kp_events = alice_storage.dialog_lib.client().fetch_events(alice_filter, Duration::from_secs(5)).await?;
+    println!("DEBUG: Found {} key package events for Alice", alice_kp_events.len());
+    
+    // Check Bob's key packages
+    let bob_filter = nostr::Filter::new()
+        .author(bob_keys.public_key())
+        .kind(nostr::Kind::Custom(443))
+        .limit(10);
+    
+    let bob_kp_events = bob_storage.dialog_lib.client().fetch_events(bob_filter, Duration::from_secs(5)).await?;
+    println!("DEBUG: Found {} key package events for Bob", bob_kp_events.len());
+    
+    if alice_kp_events.is_empty() || bob_kp_events.is_empty() {
+        return Err("Key packages not found on relay after publishing".into());
+    }
     
     // Add each other as contacts
     println!("\n=== Adding contacts ===");
@@ -77,10 +103,23 @@ async fn test_full_relay_messaging_flow() -> Result<(), Box<dyn std::error::Erro
     println!("Alice created group: {}", group_id_hex);
     
     // Give invite time to propagate
-    sleep(Duration::from_secs(3)).await;
+    println!("DEBUG: Waiting 15 seconds for invite to propagate on relay...");
+    sleep(Duration::from_secs(15)).await;
     
     // Bob checks for invites
     println!("\n=== Checking invites ===");
+    
+    // First, let's manually check if any GiftWrap events exist on the relay
+    println!("DEBUG: Manually checking for all GiftWrap events on relay...");
+    let all_giftwrap_filter = nostr::Filter::new()
+        .kind(nostr::Kind::GiftWrap); // No time filter - get ALL GiftWrap events
+    
+    let all_giftwrap_events = alice_storage.dialog_lib.client().fetch_events(all_giftwrap_filter, Duration::from_secs(5)).await?;
+    println!("DEBUG: Found {} total GiftWrap events on relay", all_giftwrap_events.len());
+    for event in all_giftwrap_events.into_iter() {
+        println!("DEBUG: GiftWrap event ID: {}, pubkey: {}", event.id, event.pubkey);
+    }
+    
     group::list_pending_invites(&bob_storage).await?;
     
     // Get the invite group ID from Bob's perspective
@@ -169,8 +208,8 @@ async fn test_simple_messaging_with_relay() -> Result<(), Box<dyn std::error::Er
     println!("Bob: {}", bob_keys.public_key());
     
     // Create storage and connect
-    let mut alice_storage = CliStorage::new(alice_keys.clone()).await?;
-    let mut bob_storage = CliStorage::new(bob_keys.clone()).await?;
+    let mut alice_storage = CliStorage::new_with_relay(alice_keys.clone(), relay_url.to_string()).await?;
+    let mut bob_storage = CliStorage::new_with_relay(bob_keys.clone(), relay_url.to_string()).await?;
     
     connection::connect(&mut alice_storage, Some(relay_url.to_string())).await?;
     connection::connect(&mut bob_storage, Some(relay_url.to_string())).await?;

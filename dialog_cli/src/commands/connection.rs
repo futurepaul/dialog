@@ -14,17 +14,17 @@ pub async fn connect(storage: &mut CliStorage, relay_url: Option<String>) -> Res
     }
     
     // Add relay to client
-    storage.client.add_relay(&url).await
+    storage.dialog_lib.client().add_relay(&url).await
         .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
     
     // Connect to relay
-    storage.client.connect().await;
+    storage.dialog_lib.client().connect().await;
     
     // Wait a moment for connection to establish
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
     
     // Check connection status
-    let relays = storage.client.relays().await;
+    let relays = storage.dialog_lib.client().relays().await;
     let relay_url = RelayUrl::parse(&url)
         .map_err(|e| CliError::General(format!("Invalid relay URL: {}", e)))?;
     
@@ -44,7 +44,7 @@ pub async fn connect(storage: &mut CliStorage, relay_url: Option<String>) -> Res
 pub async fn disconnect(storage: &mut CliStorage) -> Result<(), CliError> {
     println!("Disconnecting from all relays...");
     
-    storage.client.disconnect().await;
+    storage.dialog_lib.client().disconnect().await;
     
     storage.connection_status = ConnectionStatus::Disconnected;
     println!("Disconnected successfully");
@@ -57,7 +57,7 @@ pub async fn status(storage: &CliStorage) -> Result<(), CliError> {
     println!("  Status: {:?}", storage.connection_status);
     println!("  Default relay: {}", storage.relay_url);
     
-    let relays = storage.client.relays().await;
+    let relays = storage.dialog_lib.client().relays().await;
     println!("\nRelays ({}):", relays.len());
     
     for (url, relay) in relays.iter() {
