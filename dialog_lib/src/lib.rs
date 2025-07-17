@@ -8,7 +8,7 @@ pub mod unified_store;
 pub mod mls_events;
 pub mod mls_events_extended;
 pub mod mls_service;
-// pub mod mls_service_init; // Temporarily disabled for compilation
+pub mod mls_service_init;
 
 #[cfg(test)]
 mod test_utils;

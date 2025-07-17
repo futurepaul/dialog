@@ -48,11 +48,11 @@ impl MlsService {
         };
         
         // Initialize with state restoration
-        // crate::mls_service_init::initialize_mls_with_restoration(
-        //     &service.mls,
-        //     &service.store,
-        //     &service.keys
-        // ).await?;
+        crate::mls_service_init::initialize_mls_with_restoration(
+            &service.mls,
+            &service.store,
+            &service.keys
+        ).await?;
         
         Ok(service)
     }
