@@ -45,7 +45,6 @@ use std::time::Duration;
 /// Main interface for the dialog library
 #[derive(Debug)]
 pub struct DialogLib {
-    store: Arc<UnifiedEventStore>,
     mls_service: Arc<mls_service::MlsService>,
     keys: Keys,
     client: Arc<Client>,
@@ -133,7 +132,6 @@ impl DialogLib {
         }
         
         Ok(Self {
-            store,
             mls_service,
             keys,
             client: Arc::new(client),
@@ -263,7 +261,7 @@ impl DialogLib {
         };
         
         // Create the group
-        let mut result = self.mls_service.create_group(config).await?;
+        let result = self.mls_service.create_group(config).await?;
         let group_id = hex::encode(&result.group_state.group_id);
         
         // Add members if any
@@ -598,7 +596,7 @@ impl DialogLib {
     }
     
     /// Subscribe to real-time updates for all groups
-    pub async fn subscribe_to_groups(&self, ui_sender: mpsc::Sender<UiUpdate>) -> Result<()> {
+    pub async fn subscribe_to_groups(&self, _ui_sender: mpsc::Sender<UiUpdate>) -> Result<()> {
         // Cancel any existing subscription
         if let Some(handle) = self.subscription_handle.lock().await.take() {
             handle.abort();
@@ -606,8 +604,8 @@ impl DialogLib {
         
         // Create new subscription
         let client = self.client.clone();
-        let mls_service = self.mls_service.clone();
-        let keys = self.keys.clone();
+        let _mls_service = self.mls_service.clone();
+        let _keys = self.keys.clone();
         
         let handle = tokio::spawn(async move {
             // Subscribe to relevant events
@@ -620,7 +618,7 @@ impl DialogLib {
             if subscription.is_ok() {
                 loop {
                     match client.notifications().recv().await {
-                        Ok(notification) => {
+                        Ok(_notification) => {
                             // Process the notification
                             // TODO: Implement event processing and UI update generation
                         }
@@ -694,8 +692,8 @@ impl DialogLib {
         
         // Get group metadata for the welcome messages
         let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
-        let group_name = group_metadata.name.clone();
-        let member_count = self.mls_service.get_group_members(group_id).await?.len();
+        let _group_name = group_metadata.name.clone();
+        let _member_count = self.mls_service.get_group_members(group_id).await?.len();
         
         // Send welcome messages as gift-wrapped invites
         for (recipient_pubkey, welcome_data) in result.welcome_messages {

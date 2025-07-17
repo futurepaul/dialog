@@ -4,9 +4,9 @@
 //! all previously stored key packages are properly loaded into OpenMLS.
 
 use std::sync::Arc;
-use nostr::{Filter, Keys};
+use nostr::Keys;
 use dialog_mls::LmdbDialogMls;
-use crate::{UnifiedEventStore, Result, DialogError, mls_events_extended::*};
+use crate::{UnifiedEventStore, Result, mls_events_extended::*};
 
 /// Initialize MLS service with key package restoration
 pub async fn initialize_mls_with_restoration<B: dialog_mls::LmdbBackend>(

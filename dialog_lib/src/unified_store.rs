@@ -1,6 +1,6 @@
 use nostr_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 use nostr::{SingleLetterTag, Alphabet, Tag, TagKind};
@@ -54,7 +54,6 @@ pub const KIND_PROCESSING_CHECKPOINT: Kind = Kind::Custom(29003);
 pub struct UnifiedEventStore {
     backend: Arc<LmdbBackend>,
     keys: Keys,
-    path: PathBuf,
 }
 
 impl UnifiedEventStore {
@@ -63,7 +62,6 @@ impl UnifiedEventStore {
         Ok(Self {
             backend: Arc::new(backend),
             keys,
-            path: path.as_ref().to_path_buf(),
         })
     }
     
@@ -79,12 +77,10 @@ impl UnifiedEventStore {
     pub fn new_in_memory(keys: Keys) -> Result<Self> {
         let temp_dir = TempDir::new()
             .map_err(|e| UnifiedStoreError::Database(format!("Failed to create temp dir: {}", e)))?;
-        let path = temp_dir.path().to_path_buf();
-        let backend = LmdbBackend::new(&path)?;
+        let backend = LmdbBackend::new(temp_dir.path())?;
         Ok(Self {
             backend: Arc::new(backend),
             keys,
-            path,
         })
     }
 

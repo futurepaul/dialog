@@ -3,7 +3,7 @@
 //! These event types store ALL MLS-related data to ensure complete
 //! state can be reconstructed across sessions.
 
-use nostr::{EventBuilder, Event, Kind, Tag, Keys, PublicKey, Timestamp};
+use nostr::{EventBuilder, Event, Kind, Tag, Keys, PublicKey};
 use serde::{Serialize, Deserialize};
 use crate::{Result, DialogError};
 

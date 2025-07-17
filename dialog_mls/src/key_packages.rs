@@ -217,10 +217,10 @@ mod tests {
     fn test_extract_nostr_identity() {
         let mls = super::super::DialogMls::new();
         let keys = Keys::generate();
-        let _original_identity = keys.public_key();
+        let original_identity = keys.public_key();
 
         // Generate a key package
-        let result = mls.generate_key_package(&_original_identity).unwrap();
+        let result = mls.generate_key_package(&original_identity).unwrap();
 
         // Extract the identity
         let extracted_identity = mls
