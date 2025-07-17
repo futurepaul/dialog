@@ -2,6 +2,7 @@ pub mod types;
 pub mod errors;
 pub mod service;
 pub mod config;
+pub mod debug;
 pub mod unified_store;
 // pub mod mls_processor; // Temporarily disabled for compilation
 // pub mod unified_service; // Temporarily disabled for compilation
@@ -109,26 +110,26 @@ impl DialogLib {
         );
         
         // Create nostr client
-        println!("DEBUG DialogLib: Creating client for relay: {}", relay_url);
+        debug_log!("DialogLib: Creating client for relay: {}", relay_url);
         let client = Client::new(keys.clone());
         
-        println!("DEBUG DialogLib: Adding relay: {}", relay_url);
+        debug_log!("DialogLib: Adding relay: {}", relay_url);
         client.add_relay(&relay_url).await
             .map_err(|e| DialogError::General(format!("Failed to add relay: {}", e)))?;
         
         // Connect to the relay
-        println!("DEBUG DialogLib: Connecting to relay...");
+        debug_log!("DialogLib: Connecting to relay...");
         client.connect().await;
         
         // Wait for connection to establish
-        println!("DEBUG DialogLib: Waiting for connection to establish...");
+        debug_log!("DialogLib: Waiting for connection to establish...");
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         
         // Verify connection
         let relays = client.relays().await;
-        println!("DEBUG DialogLib: After connect, have {} relays", relays.len());
+        debug_log!("DialogLib: After connect, have {} relays", relays.len());
         for (url, info) in &relays {
-            println!("DEBUG DialogLib: - {} (status: {:?})", url, info.status());
+            debug_log!("DialogLib: - {} (status: {:?})", url, info.status());
         }
         
         Ok(Self {
@@ -270,7 +271,7 @@ impl DialogLib {
             let mut key_packages = Vec::new();
             
             for pubkey in &participants {
-                println!("DEBUG: Fetching key packages for user: {}", pubkey.to_hex());
+                debug_log!("Fetching key packages for user: {}", pubkey.to_hex());
                 
                 // Fetch key packages from relay
                 let filter = nostr::Filter::new()
@@ -278,21 +279,21 @@ impl DialogLib {
                     .kind(Kind::Custom(443)) // MLS key package kind
                     .limit(10); // Get up to 10 key packages per user
                 
-                println!("DEBUG: Sending filter to relay: {:?}", filter);
+                debug_log!("Sending filter to relay: {:?}", filter);
                 
                 let events = self.client.fetch_events(filter, Duration::from_secs(30)).await
                     .map_err(|e| DialogError::General(format!("Failed to fetch key packages: {}", e)))?;
                 
-                println!("DEBUG: Found {} events for user {}", events.len(), pubkey.to_hex());
+                debug_log!("Found {} events for user {}", events.len(), pubkey.to_hex());
                 
                 if let Some(event) = events.first() {
                     // Use the most recent key package
-                    println!("DEBUG: Using key package from event ID: {}", event.id);
+                    debug_log!("Using key package from event ID: {}", event.id);
                     let key_package_data = hex::decode(&event.content)
                         .map_err(|e| DialogError::General(format!("Invalid key package hex: {}", e)))?;
                     key_packages.push((*pubkey, key_package_data));
                 } else {
-                    println!("DEBUG: No key packages found for user {}", pubkey.to_hex());
+                    debug_log!("No key packages found for user {}", pubkey.to_hex());
                     return Err(DialogError::General(format!(
                         "No key packages found for user {}. They may need to publish key packages first.", 
                         pubkey.to_hex()
@@ -428,14 +429,14 @@ impl DialogLib {
             .map_err(|e| DialogError::General(format!("Failed to create key package event: {}", e)))?;
             
             // Send to relay
-            println!("DEBUG: Publishing key package {} to relay", i);
+            debug_log!("Publishing key package {} to relay", i);
             let output = self.client.send_event(&event).await
                 .map_err(|e| {
-                    println!("ERROR: Failed to publish key package: {}", e);
+                    debug_error!("Failed to publish key package: {}", e);
                     DialogError::General(format!("Failed to publish key package: {}", e))
                 })?;
             
-            println!("DEBUG: Key package {} published with event ID: {}", i, output.id());
+            debug_log!("Key package {} published with event ID: {}", i, output.id());
             event_ids.push(output.id().to_hex());
         }
         
@@ -444,8 +445,8 @@ impl DialogLib {
     
     /// List pending group invites
     pub async fn list_pending_invites(&self) -> Result<InviteListResult> {
-        println!("DEBUG: Fetching invites for pubkey: {}", self.keys.public_key().to_hex());
-        println!("DEBUG: Relay URL: {}", self.relay_url);
+        debug_log!("Fetching invites for pubkey: {}", self.keys.public_key().to_hex());
+        debug_log!("Relay URL: {}", self.relay_url);
         
         // Ensure we're connected
         self.client.connect().await;
@@ -456,33 +457,33 @@ impl DialogLib {
         let filter = nostr::Filter::new()
             .kind(nostr::Kind::GiftWrap); // No time restriction to find all
         
-        println!("DEBUG: Using filter - kind: GiftWrap, no time limit");
+        debug_log!("Using filter - kind: GiftWrap, no time limit");
         
         // Check we're connected to a relay
         let relays = self.client.relays().await;
-        println!("DEBUG: Connected to {} relay(s)", relays.len());
+        debug_log!("Connected to {} relay(s)", relays.len());
         for (url, info) in &relays {
-            println!("DEBUG: - {} (status: {:?})", url, info.status());
+            debug_log!("- {} (status: {:?})", url, info.status());
         }
         
         let events = self.client.fetch_events(filter, Duration::from_secs(30)).await
             .map_err(|e| DialogError::General(format!("Failed to fetch invites: {}", e)))?;
         
-        println!("DEBUG: Found {} GiftWrap events", events.len());
+        debug_log!("Found {} GiftWrap events", events.len());
         
         let mut invites = Vec::new();
         
         for event in events {
-            println!("DEBUG: Processing GiftWrap event {}", event.id);
+            debug_log!("Processing GiftWrap event {}", event.id);
             
             // Try to decrypt the gift wrap event
             match nostr::nips::nip59::UnwrappedGift::from_gift_wrap(&self.keys, &event).await {
                 Ok(unwrapped) => {
-                    println!("DEBUG: Successfully unwrapped gift. Rumor kind: {:?}", unwrapped.rumor.kind);
+                    debug_log!("Successfully unwrapped gift. Rumor kind: {:?}", unwrapped.rumor.kind);
                     
                     // Check if this is a welcome message
                     if unwrapped.rumor.kind == Kind::MlsWelcome {
-                        println!("DEBUG: Found welcome message!");
+                        debug_log!("Found welcome message!");
                     // Parse the welcome message content
                     let welcome_data = hex::decode(&unwrapped.rumor.content).ok();
                     
@@ -491,10 +492,10 @@ impl DialogLib {
                     let mut group_name = None;
                     let mut member_count = None;
                     
-                    println!("DEBUG: Rumor tags: {:?}", unwrapped.rumor.tags);
+                    debug_log!("Rumor tags: {:?}", unwrapped.rumor.tags);
                     
                     for tag in unwrapped.rumor.tags.iter() {
-                        println!("DEBUG: Processing tag: {:?}", tag);
+                        debug_log!("Processing tag: {:?}", tag);
                         
                         if tag.kind() == TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::H)) {
                             let values = tag.as_slice();
@@ -519,12 +520,12 @@ impl DialogLib {
                         }
                     }
                     
-                    println!("DEBUG: group_id: {:?}, welcome_data: {} bytes", 
+                    debug_log!("group_id: {:?}, welcome_data: {} bytes", 
                         group_id.as_ref().map(|g| hex::encode(g)), 
                         welcome_data.as_ref().map(|w| w.len()).unwrap_or(0));
                     
                     if let (Some(group_id), Some(welcome_data)) = (group_id, welcome_data) {
-                        println!("DEBUG: Creating pending invite for group {}", hex::encode(&group_id));
+                        debug_log!("Creating pending invite for group {}", hex::encode(&group_id));
                         invites.push(PendingInvite {
                             group_id,
                             group_name: group_name.unwrap_or_else(|| "Unknown Group".to_string()),
@@ -535,11 +536,11 @@ impl DialogLib {
                         });
                     }
                     } else {
-                        println!("DEBUG: Not a welcome message, kind: {:?}", unwrapped.rumor.kind);
+                        debug_log!("Not a welcome message, kind: {:?}", unwrapped.rumor.kind);
                     }
                 }
                 Err(e) => {
-                    println!("DEBUG: Failed to unwrap gift: {}", e);
+                    debug_log!("Failed to unwrap gift: {}", e);
                 }
             }
         }
@@ -669,16 +670,16 @@ impl DialogLib {
                             Ok(key_package) => {
                                 match key_package.hash_ref(crypto_provider.crypto()) {
                                     Ok(hash_ref) => {
-                                        println!("DEBUG: Alice fetched key package with hash_ref: {} (from event {})", 
+                                        debug_log!("Alice fetched key package with hash_ref: {} (from event {})", 
                                                  hex::encode(hash_ref.as_slice()), kp_event.id);
                                     }
-                                    Err(e) => println!("DEBUG: Failed to get hash ref: {:?}", e),
+                                    Err(e) => debug_log!("Failed to get hash ref: {:?}", e),
                                 }
                             }
-                            Err(e) => println!("DEBUG: Failed to validate key package: {:?}", e),
+                            Err(e) => debug_log!("Failed to validate key package: {:?}", e),
                         }
                     }
-                    Err(e) => println!("DEBUG: Failed to deserialize key package: {:?}", e),
+                    Err(e) => debug_log!("Failed to deserialize key package: {:?}", e),
                 }
                 
                 members_with_kp.push((pubkey, kp_bytes));
@@ -726,29 +727,29 @@ impl DialogLib {
             
             // Check relay status before sending
             let relays = self.client.relays().await;
-            println!("    DEBUG: DialogLib connected to {} relay(s) before send", relays.len());
+            debug_log!("    DialogLib connected to {} relay(s) before send", relays.len());
             for (url, info) in &relays {
-                println!("    DEBUG: - {} (status: {:?})", url, info.status());
+                debug_log!("    - {} (status: {:?})", url, info.status());
             }
             
             // Send the gift-wrapped welcome message
-            println!("    DEBUG: Attempting to send event to relay...");
+            debug_log!("    Attempting to send event to relay...");
             
             // Double-check we're connected before sending
             let pre_send_relays = self.client.relays().await;
-            println!("    DEBUG: Pre-send relay count: {}", pre_send_relays.len());
+            debug_log!("    Pre-send relay count: {}", pre_send_relays.len());
             for (url, info) in &pre_send_relays {
-                println!("    DEBUG: Pre-send relay {} status: {:?}", url, info.status());
+                debug_log!("    Pre-send relay {} status: {:?}", url, info.status());
             }
             
             let output = self.client.send_event(&gift_wrapped).await
                 .map_err(|e| {
-                    println!("    ERROR: Failed to send gift wrap: {}", e);
+                    debug_error!("    Failed to send gift wrap: {}", e);
                     DialogError::NostrSdk(e)
                 })?;
             
-            println!("    ✓ Welcome message sent: {}", output.id());
-            println!("    DEBUG: Output details: {:?}", output);
+            debug_info!("    ✓ Welcome message sent: {}", output.id());
+            debug_log!("    Output details: {:?}", output);
             
             // Double-check it was sent
             tokio::time::sleep(std::time::Duration::from_millis(1000)).await;

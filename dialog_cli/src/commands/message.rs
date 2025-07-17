@@ -28,7 +28,7 @@ pub async fn fetch_messages(
     // Use the persistent DialogLib instance from storage
     // This ensures we use the same MLS instance that created the key packages
     
-    match storage.dialog_lib.fetch_messages(&group_id_bytes).await {
+    match storage.dialog_lib()?.fetch_messages(&group_id_bytes).await {
         Ok(result) => {
             if result.messages.is_empty() {
                 println!("No messages found in this group");
@@ -90,7 +90,7 @@ pub async fn fetch_messages_with_result(
     // Use the persistent DialogLib instance from storage
     // This ensures we use the same MLS instance that created the key packages
     
-    match storage.dialog_lib.fetch_messages(&group_id_bytes).await {
+    match storage.dialog_lib()?.fetch_messages(&group_id_bytes).await {
         Ok(result) => {
             let mut messages = result.messages;
             
@@ -146,7 +146,7 @@ pub async fn watch_group(
                 // Use the persistent DialogLib instance from storage
                 // This ensures we use the same MLS instance that created the key packages
                 
-                match storage.dialog_lib.fetch_messages(&group_id_bytes).await {
+                match storage.dialog_lib()?.fetch_messages(&group_id_bytes).await {
                     Ok(result) => {
                         if result.messages.len() > last_message_count {
                             // New messages found
@@ -226,7 +226,7 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
                     // Use the persistent DialogLib instance from storage
                     // This ensures we use the same MLS instance that created the key packages
                     
-                    match storage.dialog_lib.fetch_messages(group_id).await {
+                    match storage.dialog_lib()?.fetch_messages(group_id).await {
                         Ok(result) => {
                             let last_count = last_message_counts.get(&group_id_hex).copied().unwrap_or(0);
                             

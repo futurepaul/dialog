@@ -17,7 +17,7 @@ pub async fn create_group_with_members(
         name: name.to_string(),
         description: description.unwrap_or("").to_string(),
         admins: vec![storage.keys.public_key()],
-        relays: vec!["wss://relay.primal.net".to_string()],
+        relays: vec![storage.relay_url.clone()],
         image_url: None,
         image_key: None,
     };
@@ -38,32 +38,6 @@ pub async fn create_group_with_members(
     Ok(())
 }
 
-pub async fn create_group_from_contacts(
-    storage: &CliStorage,
-    name: &str,
-    description: Option<&str>
-) -> Result<(), CliError> {
-    println!("Creating group from contacts: {}", name);
-    
-    // TODO: Get contacts from storage and add them to group
-    // For now, just create empty group
-    let config = NostrGroupConfigData {
-        name: name.to_string(),
-        description: description.unwrap_or("").to_string(),
-        admins: vec![storage.keys.public_key()],
-        relays: vec!["wss://relay.primal.net".to_string()],
-        image_url: None,
-        image_key: None,
-    };
-    
-    let result = storage.mls_service.create_group(config).await?;
-    let group_id_hex = nostr::util::hex::encode(&result.group_state.group_id);
-    
-    println!("Created group: {}", group_id_hex);
-    println!("Note: Contact integration not yet implemented");
-    
-    Ok(())
-}
 
 pub async fn list_groups_verbose(storage: &CliStorage) -> Result<(), CliError> {
     let groups = storage.mls_service.list_groups().await?;
@@ -205,11 +179,11 @@ pub async fn add_members_to_group(
     }
     
     // Ensure we're connected to fetch key packages
-    let relays = storage.dialog_lib.client().relays().await;
+    let relays = storage.dialog_lib()?.client().relays().await;
     if relays.is_empty() {
-        storage.dialog_lib.client().add_relay(&storage.relay_url).await
+        storage.dialog_lib()?.client().add_relay(&storage.relay_url).await
             .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
-        storage.dialog_lib.client().connect().await;
+        storage.dialog_lib()?.client().connect().await;
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
     }
     
@@ -229,7 +203,7 @@ pub async fn add_members_to_group(
         
         // Fetch events with timeout
         let timeout = std::time::Duration::from_secs(10);
-        match storage.dialog_lib.client().fetch_events(filter, timeout).await {
+        match storage.dialog_lib()?.client().fetch_events(filter, timeout).await {
             Ok(events) => {
                 println!("  Received {} events", events.len());
                 if let Some(event) = events.first() {
@@ -282,13 +256,13 @@ pub async fn add_members_to_group(
                             println!("    DEBUG: Gift wrap pubkey: {}", gift_wrap_event.pubkey);
                             
                             // Check relay status before sending from CLI
-                            let relays = storage.dialog_lib.client().relays().await;
+                            let relays = storage.dialog_lib()?.client().relays().await;
                             println!("    DEBUG: CLI sending via DialogLib client - {} relay(s)", relays.len());
                             for (url, info) in &relays {
                                 println!("    DEBUG: CLI relay {} status: {:?}", url, info.status());
                             }
                             
-                            match storage.dialog_lib.client().send_event(&gift_wrap_event).await {
+                            match storage.dialog_lib()?.client().send_event(&gift_wrap_event).await {
                                 Ok(output) => {
                                     println!("    ✓ Welcome message sent: {}", output.id());
                                     println!("    DEBUG: CLI send success details: {:?}", output);
@@ -377,7 +351,7 @@ pub async fn list_pending_invites(storage: &CliStorage) -> Result<(), CliError> 
     // This ensures we use the same MLS instance that created the key packages
     
     // Use dialog_lib's list_pending_invites function
-    match storage.dialog_lib.list_pending_invites().await {
+    match storage.dialog_lib()?.list_pending_invites().await {
         Ok(result) => {
             if result.invites.is_empty() {
                 println!("No pending invites found");
@@ -428,10 +402,10 @@ pub async fn accept_invite(storage: &CliStorage, group_id: &str) -> Result<(), C
     // This ensures we use the same MLS instance that created the key packages
     
     // First populate the cache by listing invites
-    storage.dialog_lib.list_pending_invites().await?;
+    storage.dialog_lib()?.list_pending_invites().await?;
     
     // Use dialog_lib's accept_invite function
-    match storage.dialog_lib.accept_invite(group_id).await {
+    match storage.dialog_lib()?.accept_invite(group_id).await {
         Ok(_) => {
             println!("✓ Successfully accepted invite!");
             println!("  Joined group: {}", group_id);
@@ -492,7 +466,7 @@ pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
     // This ensures we use the same MLS instance that created the key packages
     
     // Get list of pending invites
-    let result = match storage.dialog_lib.list_pending_invites().await {
+    let result = match storage.dialog_lib()?.list_pending_invites().await {
         Ok(result) => result,
         Err(e) => return Err(CliError::General(format!("Failed to list pending invites: {}", e))),
     };
@@ -511,7 +485,7 @@ pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
         let group_id_hex = nostr::util::hex::encode(&invite.group_id);
         println!("\nAccepting invite for group: {} ({})", group_id_hex, invite.group_name);
         
-        match storage.dialog_lib.accept_invite(&group_id_hex).await {
+        match storage.dialog_lib()?.accept_invite(&group_id_hex).await {
             Ok(_) => {
                 println!("  ✓ Accepted");
                 successful += 1;
@@ -526,6 +500,19 @@ pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
     println!("\n--- Summary ---");
     println!("Successfully accepted: {}", successful);
     println!("Failed: {}", failed);
+    
+    Ok(())
+}
+
+pub async fn get_group_info(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
+    let group_id_bytes = nostr::util::hex::decode(group_id)?;
+    let group_metadata = storage.mls_service.get_group_metadata(&group_id_bytes).await?;
+    
+    println!("Group ID: {}", group_id);
+    println!("Name: {}", group_metadata.name());
+    println!("Description: {}", group_metadata.description());
+    println!("Admins: {:?}", group_metadata.admins);
+    println!("Relays: {:?}", group_metadata.relays);
     
     Ok(())
 }

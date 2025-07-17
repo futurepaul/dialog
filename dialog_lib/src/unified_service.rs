@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use nostr_sdk::prelude::*;
 use nostr_sdk::TagStandard;
-use crate::GroupId;
+use crate::{GroupId, debug_error};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -749,7 +749,7 @@ impl MlsService for UnifiedMlsService {
                 match notification {
                     RelayPoolNotification::Event { event, .. } => {
                         if let Err(e) = store.store_event(*event.clone()).await {
-                            eprintln!("Failed to store event: {}", e);
+                            debug_error!("Failed to store event: {}", e);
                             continue;
                         }
 

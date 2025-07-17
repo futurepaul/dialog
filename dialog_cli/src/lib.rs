@@ -1,5 +1,6 @@
 mod storage;
 pub mod commands;
+pub mod relay_utils;
 
 pub use storage::CliStorage;
 

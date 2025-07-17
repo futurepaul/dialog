@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use nostr::Keys;
 use dialog_mls::LmdbDialogMls;
-use crate::{UnifiedEventStore, Result, mls_events_extended::*};
+use crate::{UnifiedEventStore, Result, mls_events_extended::*, debug_log};
 
 /// Initialize MLS service with key package restoration
 pub async fn initialize_mls_with_restoration<B: dialog_mls::LmdbBackend>(
@@ -14,11 +14,11 @@ pub async fn initialize_mls_with_restoration<B: dialog_mls::LmdbBackend>(
     store: &Arc<UnifiedEventStore>,
     keys: &Keys,
 ) -> Result<()> {
-    println!("DEBUG: Initializing MLS service with key package restoration");
+    debug_log!("Initializing MLS service with key package restoration");
     
     // Load all key package bundles for this user
     let bundles = load_user_key_packages(store).await?;
-    println!("DEBUG: Found {} stored key package bundles", bundles.len());
+    debug_log!("Found {} stored key package bundles", bundles.len());
     
     // The key insight: The real issue isn't OpenMLS storage integration complexity.
     // The issue is that the current architecture stores key packages in our custom
@@ -28,9 +28,9 @@ pub async fn initialize_mls_with_restoration<B: dialog_mls::LmdbBackend>(
     // with the SAME MLS service, this should already work. The problem might be
     // in the test setup itself.
     
-    println!("DEBUG: Available key packages for user {}", keys.public_key());
+    debug_log!("Available key packages for user {}", keys.public_key());
     for (i, bundle) in bundles.iter().enumerate() {
-        println!("  {}: hash={}, expiry={}", 
+        debug_log!("  {}: hash={}, expiry={}", 
                  i, 
                  hex::encode(&bundle.hash_ref), 
                  bundle.expiry);

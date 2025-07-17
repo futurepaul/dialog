@@ -53,7 +53,7 @@ async fn test_group_creation() -> Result<(), DialogError> {
         name: "Test Group".to_string(),
         description: "A test group for unit testing".to_string(),
         admins: vec![alice_pubkey],
-        relays: vec!["wss://relay.primal.net".to_string()],
+        relays: vec!["ws://localhost:10547".to_string()],
         image_url: None,
         image_key: None,
     };
@@ -89,7 +89,7 @@ async fn test_message_sending() -> Result<(), DialogError> {
         name: "Message Test Group".to_string(),
         description: "Testing message sending".to_string(),
         admins: vec![alice_pubkey],
-        relays: vec!["wss://relay.primal.net".to_string()],
+        relays: vec!["ws://localhost:10547".to_string()],
         image_url: None,
         image_key: None,
     };
@@ -128,7 +128,7 @@ async fn test_group_members() -> Result<(), DialogError> {
         name: "Members Test Group".to_string(),
         description: "Testing group members".to_string(),
         admins: vec![alice_pubkey],
-        relays: vec!["wss://relay.primal.net".to_string()],
+        relays: vec!["ws://localhost:10547".to_string()],
         image_url: None,
         image_key: None,
     };

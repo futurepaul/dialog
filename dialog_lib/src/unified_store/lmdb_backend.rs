@@ -4,6 +4,7 @@ use nostr_sdk::prelude::*;
 use nostr::base64::Engine;
 use std::path::Path;
 use super::{UnifiedStoreError, Result};
+use crate::debug_log;
 use dialog_mls::unified_storage_provider::UnifiedBackend;
 
 #[derive(Debug)]
@@ -404,7 +405,7 @@ impl LmdbBackend {
     
     /// Store MLS storage provider data
     pub fn store_mls_data(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        println!("DEBUG: Storing MLS data - key: {} ({} bytes), value: {} bytes", 
+        debug_log!("Storing MLS data - key: {} ({} bytes), value: {} bytes", 
                  hex::encode(key), key.len(), value.len());
         
         let mut wtxn = self.env.write_txn()
@@ -416,20 +417,20 @@ impl LmdbBackend {
         wtxn.commit()
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
-        println!("DEBUG: Successfully stored MLS data");
+        debug_log!("Successfully stored MLS data");
         Ok(())
     }
     
     /// Get MLS storage provider data
     pub fn get_mls_data(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        println!("DEBUG: Getting MLS data - key: {} ({} bytes)", hex::encode(key), key.len());
+        debug_log!("Getting MLS data - key: {} ({} bytes)", hex::encode(key), key.len());
         
         // Check if this is a key package lookup
         if key.starts_with(b"KeyPackage") {
-            println!("DEBUG: This is a KeyPackage lookup");
+            debug_log!("This is a KeyPackage lookup");
             let hash_ref_part = &key[10..]; // Skip "KeyPackage"
             let hash_ref_part_without_version = &hash_ref_part[..hash_ref_part.len()-2]; // Remove version bytes
-            println!("DEBUG: Hash reference part: {} ({} bytes)", hex::encode(hash_ref_part_without_version), hash_ref_part_without_version.len());
+            debug_log!("Hash reference part: {} ({} bytes)", hex::encode(hash_ref_part_without_version), hash_ref_part_without_version.len());
         }
         
         let rtxn = self.env.read_txn()
@@ -437,15 +438,15 @@ impl LmdbBackend {
         
         match self.mls_storage.get(&rtxn, key) {
             Ok(Some(value)) => {
-                println!("DEBUG: Found MLS data - {} bytes", value.len());
+                debug_log!("Found MLS data - {} bytes", value.len());
                 Ok(Some(value.to_vec()))
             }
             Ok(None) => {
-                println!("DEBUG: MLS data not found");
+                debug_log!("MLS data not found");
                 Ok(None)
             }
             Err(e) => {
-                println!("DEBUG: Error getting MLS data: {}", e);
+                debug_log!("Error getting MLS data: {}", e);
                 Err(UnifiedStoreError::Database(e.to_string()))
             }
         }

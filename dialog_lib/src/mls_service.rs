@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
-use crate::{Result, UnifiedEventStore, unified_store::lmdb_backend::LmdbBackend};
+use crate::{Result, UnifiedEventStore, unified_store::lmdb_backend::LmdbBackend, debug_log};
 use dialog_mls::{
     LmdbDialogMls, NostrGroupConfigData, KeyPackageResult,
     GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult
@@ -91,7 +91,7 @@ impl MlsService {
             expiry
         ).await?;
         
-        println!("DEBUG: Stored complete key package bundle with hash ref: {}", hex::encode(hash_ref.as_slice()));
+        debug_log!("Stored complete key package bundle with hash ref: {}", hex::encode(hash_ref.as_slice()));
         
         Ok(kp_result)
     }
