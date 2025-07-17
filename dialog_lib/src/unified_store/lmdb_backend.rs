@@ -4,6 +4,7 @@ use nostr_sdk::prelude::*;
 use nostr::base64::Engine;
 use std::path::Path;
 use super::{UnifiedStoreError, Result};
+use dialog_mls::unified_storage_provider::UnifiedBackend;
 
 #[derive(Debug)]
 pub struct LmdbBackend {
@@ -524,6 +525,93 @@ impl dialog_mls::lmdb_storage_provider::LmdbBackend for LmdbBackend {
             }
             Err(_) => Ok(()), // Already deleted or other error - treat as success
         }
+    }
+}
+
+// Implement the UnifiedBackend trait for our new UnifiedStorageProvider
+impl UnifiedBackend for LmdbBackend {
+    type Error = UnifiedStoreError;
+    
+    fn store(&self, namespace: &str, key: &[u8], value: &[u8]) -> std::result::Result<(), Self::Error> {
+        // Create namespaced key: namespace + ":" + key
+        let mut storage_key = Vec::with_capacity(namespace.len() + 1 + key.len());
+        storage_key.extend_from_slice(namespace.as_bytes());
+        storage_key.push(b':');
+        storage_key.extend_from_slice(key);
+        
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        self.mls_storage.put(&mut wtxn, &storage_key, value)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        wtxn.commit()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        Ok(())
+    }
+    
+    fn get(&self, namespace: &str, key: &[u8]) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
+        // Create namespaced key: namespace + ":" + key
+        let mut storage_key = Vec::with_capacity(namespace.len() + 1 + key.len());
+        storage_key.extend_from_slice(namespace.as_bytes());
+        storage_key.push(b':');
+        storage_key.extend_from_slice(key);
+        
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        match self.mls_storage.get(&rtxn, &storage_key) {
+            Ok(Some(value)) => Ok(Some(value.to_vec())),
+            Ok(None) => Ok(None),
+            Err(e) => Err(UnifiedStoreError::Database(e.to_string())),
+        }
+    }
+    
+    fn delete(&self, namespace: &str, key: &[u8]) -> std::result::Result<(), Self::Error> {
+        // Create namespaced key: namespace + ":" + key
+        let mut storage_key = Vec::with_capacity(namespace.len() + 1 + key.len());
+        storage_key.extend_from_slice(namespace.as_bytes());
+        storage_key.push(b':');
+        storage_key.extend_from_slice(key);
+        
+        let mut wtxn = self.env.write_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        match self.mls_storage.delete(&mut wtxn, &storage_key) {
+            Ok(_) => {
+                wtxn.commit()
+                    .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+                Ok(())
+            }
+            Err(_) => Ok(()), // Already deleted or other error - treat as success
+        }
+    }
+    
+    fn list_keys(&self, namespace: &str) -> std::result::Result<Vec<Vec<u8>>, Self::Error> {
+        let rtxn = self.env.read_txn()
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        let namespace_prefix = format!("{}:", namespace);
+        let prefix_bytes = namespace_prefix.as_bytes();
+        
+        let mut keys = Vec::new();
+        let iter = self.mls_storage.iter(&rtxn)
+            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+        
+        for result in iter {
+            let (key, _) = result
+                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
+            
+            // Check if key starts with our namespace prefix
+            if key.starts_with(prefix_bytes) {
+                // Extract the actual key part (without namespace prefix)
+                let actual_key = &key[prefix_bytes.len()..];
+                keys.push(actual_key.to_vec());
+            }
+        }
+        
+        Ok(keys)
     }
 }
 
