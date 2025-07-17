@@ -2,7 +2,7 @@
 
 use nostr::{PublicKey, RelayUrl};
 use openmls::prelude::*;
-use openmls_traits::storage::StorageProvider;
+// use openmls_traits::storage::StorageProvider;
 use openmls_basic_credential::SignatureKeyPair;
 use tls_codec::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Group operations implementation
-impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
+impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super::DialogMls<P> {
     /// Create a new MLS group with Nostr metadata
     ///
     /// # Arguments

@@ -103,6 +103,134 @@ impl<S: StorageProvider<DIALOG_STORAGE_VERSION>> openmls_traits::OpenMlsProvider
     }
 }
 
+// Implement OpenMlsCrypto by delegating to the inner RustCrypto
+// This follows the pattern from OpenMLS CLI example
+impl<S: StorageProvider<DIALOG_STORAGE_VERSION> + Send + Sync> openmls_traits::crypto::OpenMlsCrypto for DialogMlsProvider<S> {
+    fn supports(&self, ciphersuite: openmls_traits::types::Ciphersuite) -> Result<(), openmls_traits::types::CryptoError> {
+        self.crypto.supports(ciphersuite)
+    }
+
+    fn supported_ciphersuites(&self) -> Vec<openmls_traits::types::Ciphersuite> {
+        self.crypto.supported_ciphersuites()
+    }
+
+    fn hkdf_extract(
+        &self,
+        hash_type: openmls_traits::types::HashType,
+        salt: &[u8],
+        ikm: &[u8],
+    ) -> Result<tls_codec::SecretVLBytes, openmls_traits::types::CryptoError> {
+        self.crypto.hkdf_extract(hash_type, salt, ikm)
+    }
+
+    fn hkdf_expand(
+        &self,
+        hash_type: openmls_traits::types::HashType,
+        prk: &[u8],
+        info: &[u8],
+        okm_len: usize,
+    ) -> Result<tls_codec::SecretVLBytes, openmls_traits::types::CryptoError> {
+        self.crypto.hkdf_expand(hash_type, prk, info, okm_len)
+    }
+
+    fn hash(&self, hash_type: openmls_traits::types::HashType, data: &[u8]) -> Result<Vec<u8>, openmls_traits::types::CryptoError> {
+        self.crypto.hash(hash_type, data)
+    }
+
+    fn aead_encrypt(
+        &self,
+        alg: openmls_traits::types::AeadType,
+        key: &[u8],
+        data: &[u8],
+        nonce: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, openmls_traits::types::CryptoError> {
+        self.crypto.aead_encrypt(alg, key, data, nonce, aad)
+    }
+
+    fn aead_decrypt(
+        &self,
+        alg: openmls_traits::types::AeadType,
+        key: &[u8],
+        ct_tag: &[u8],
+        nonce: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, openmls_traits::types::CryptoError> {
+        self.crypto.aead_decrypt(alg, key, ct_tag, nonce, aad)
+    }
+
+    fn signature_key_gen(&self, alg: openmls_traits::types::SignatureScheme) -> Result<(Vec<u8>, Vec<u8>), openmls_traits::types::CryptoError> {
+        self.crypto.signature_key_gen(alg)
+    }
+
+    fn verify_signature(
+        &self,
+        alg: openmls_traits::types::SignatureScheme,
+        data: &[u8],
+        pk: &[u8],
+        signature: &[u8],
+    ) -> Result<(), openmls_traits::types::CryptoError> {
+        self.crypto.verify_signature(alg, data, pk, signature)
+    }
+
+    fn sign(&self, alg: openmls_traits::types::SignatureScheme, data: &[u8], key: &[u8]) -> Result<Vec<u8>, openmls_traits::types::CryptoError> {
+        self.crypto.sign(alg, data, key)
+    }
+
+    fn hpke_seal(
+        &self,
+        config: openmls_traits::types::HpkeConfig,
+        pk_r: &[u8],
+        info: &[u8],
+        aad: &[u8],
+        ptxt: &[u8],
+    ) -> Result<openmls_traits::types::HpkeCiphertext, openmls_traits::types::CryptoError> {
+        self.crypto.hpke_seal(config, pk_r, info, aad, ptxt)
+    }
+
+    fn hpke_open(
+        &self,
+        config: openmls_traits::types::HpkeConfig,
+        input: &openmls_traits::types::HpkeCiphertext,
+        sk_r: &[u8],
+        info: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, openmls_traits::types::CryptoError> {
+        self.crypto.hpke_open(config, input, sk_r, info, aad)
+    }
+
+    fn hpke_setup_sender_and_export(
+        &self,
+        config: openmls_traits::types::HpkeConfig,
+        pk_r: &[u8],
+        info: &[u8],
+        exporter_context: &[u8],
+        exporter_length: usize,
+    ) -> Result<(openmls_traits::types::KemOutput, openmls_traits::types::ExporterSecret), openmls_traits::types::CryptoError> {
+        self.crypto.hpke_setup_sender_and_export(config, pk_r, info, exporter_context, exporter_length)
+    }
+
+    fn hpke_setup_receiver_and_export(
+        &self,
+        config: openmls_traits::types::HpkeConfig,
+        enc: &[u8],
+        sk_r: &[u8],
+        info: &[u8],
+        exporter_context: &[u8],
+        exporter_length: usize,
+    ) -> Result<openmls_traits::types::ExporterSecret, openmls_traits::types::CryptoError> {
+        self.crypto.hpke_setup_receiver_and_export(config, enc, sk_r, info, exporter_context, exporter_length)
+    }
+
+    fn derive_hpke_keypair(
+        &self,
+        config: openmls_traits::types::HpkeConfig,
+        ikm: &[u8],
+    ) -> Result<openmls_traits::types::HpkeKeyPair, openmls_traits::types::CryptoError> {
+        self.crypto.derive_hpke_keypair(config, ikm)
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
