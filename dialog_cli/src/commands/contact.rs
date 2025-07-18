@@ -2,9 +2,9 @@ use crate::{CliError, CliStorage};
 use nostr::PublicKey;
 
 pub async fn add_contact(
-    _storage: &CliStorage,
+    storage: &CliStorage,
     pubkey: &str,
-    fetch_profile: bool
+    name: Option<&str>
 ) -> Result<(), CliError> {
     println!("Adding contact: {}", pubkey);
     
@@ -12,39 +12,57 @@ pub async fn add_contact(
     let _pk = PublicKey::from_hex(pubkey)
         .map_err(|_| CliError::General("Invalid public key format".to_string()))?;
     
-    if fetch_profile {
-        println!("  Fetching profile...");
-        // TODO: Implement profile fetching
-        println!("  Profile fetch not yet implemented");
-    }
+    // Add contact using dialog_lib
+    storage.dialog_lib()?.add_contact(pubkey).await
+        .map_err(|e| CliError::General(format!("Failed to add contact: {}", e)))?;
     
-    // TODO: Implement contact storage
-    // This would involve:
-    // 1. Storing the contact in the database
-    // 2. Optionally fetching their profile
-    // 3. Updating local contact list
+    if let Some(name) = name {
+        println!("  Name: {}", name);
+    }
     
     println!("Contact added successfully");
     Ok(())
 }
 
 pub async fn list_contacts(
-    _storage: &CliStorage,
+    storage: &CliStorage,
     with_profiles: bool
 ) -> Result<(), CliError> {
     println!("Listing contacts...");
     
-    if with_profiles {
-        println!("  Including profiles");
+    // Get contacts from dialog_lib
+    let contacts = storage.dialog_lib()?.get_contacts().await
+        .map_err(|e| CliError::General(format!("Failed to get contacts: {}", e)))?;
+    
+    if contacts.is_empty() {
+        println!("No contacts found.");
+        return Ok(());
     }
     
-    // TODO: Implement contact listing
-    // This would involve:
-    // 1. Querying stored contacts from database
-    // 2. Optionally fetching/displaying profiles
-    // 3. Formatting and displaying contact list
+    println!("\n--- Contacts ({}) ---", contacts.len());
     
-    println!("Contact listing not yet implemented");
+    for contact in contacts {
+        println!("\nPublic key: {}", contact.pubkey.to_hex());
+        
+        if let Some(name) = &contact.name {
+            println!("  Name: {}", name);
+        }
+        
+        if with_profiles {
+            if let Some(profile) = &contact.profile {
+                if let Some(display_name) = &profile.display_name {
+                    println!("  Display Name: {}", display_name);
+                }
+                if let Some(username) = &profile.name {
+                    println!("  Username: {}", username);
+                }
+                if let Some(about) = &profile.about {
+                    println!("  About: {}", about);
+                }
+            }
+        }
+    }
+    
     Ok(())
 }
 

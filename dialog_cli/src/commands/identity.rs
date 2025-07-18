@@ -4,6 +4,7 @@ use std::fs;
 use nostr::{Event, Filter};
 use nostr_sdk::prelude::*;
 use std::time::Duration;
+use dialog_lib::types::Profile;
 
 // Helper functions for subscribe and wait pattern
 async fn subscribe_and_wait(
@@ -11,17 +12,9 @@ async fn subscribe_and_wait(
     filter: Filter,
     wait_duration: Duration,
 ) -> Result<Vec<Event>, CliError> {
-    let sub_id = SubscriptionId::generate();
-    
-    client.subscribe_with_id(sub_id.clone(), filter.clone(), None).await
-        .map_err(|e| CliError::General(format!("Failed to subscribe: {}", e)))?;
-    
-    tokio::time::sleep(wait_duration).await;
-    
-    let events = client.database().query(filter).await
-        .map_err(|e| CliError::General(format!("Failed to query events: {}", e)))?;
-    
-    client.unsubscribe(&sub_id).await;
+    // Use fetch_events which actually queries the relay and stores events in the database
+    let events = client.fetch_events(filter, wait_duration).await
+        .map_err(|e| CliError::General(format!("Failed to fetch events: {}", e)))?;
     
     Ok(events.into_iter().collect())
 }
@@ -219,13 +212,12 @@ pub async fn get_profile(storage: &CliStorage, pubkey: Option<&str>) -> Result<(
     let client = storage.dialog_lib()?.client();
     
     // Subscribe and wait for the profile event
-    let _event = subscribe_and_get_one(client, filter, Duration::from_secs(2)).await?;
+    let event = subscribe_and_get_one(client, filter, Duration::from_secs(2)).await?;
     
-    // Now load the profile (which should be in the database)
-    let profile = storage.dialog_lib()?.load_profile(&target_pubkey).await
-        .map_err(|e| CliError::General(format!("Failed to load profile: {}", e)))?;
-    
-    if let Some(profile) = profile {
+    if let Some(event) = event {
+        // Parse the profile directly from the event
+        let profile: Profile = serde_json::from_str(&event.content)
+            .map_err(|e| CliError::General(format!("Failed to parse profile: {}", e)))?;
         println!("\n--- Profile ---");
         println!("Public key: {}", target_pubkey.to_hex());
         if let Some(name) = &profile.display_name {

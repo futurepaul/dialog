@@ -49,6 +49,7 @@ pub enum MlsStateType {
 pub const KIND_DECRYPTED_MESSAGE_CACHE: Kind = Kind::Custom(29001);
 pub const KIND_GROUP_STATE_CACHE: Kind = Kind::Custom(29002);
 pub const KIND_PROCESSING_CHECKPOINT: Kind = Kind::Custom(29003);
+pub const KIND_CONTACT_LIST: Kind = Kind::Custom(29004);
 
 #[derive(Debug)]
 pub struct UnifiedEventStore {
@@ -546,6 +547,49 @@ impl UnifiedEventStore {
         };
         
         Ok(Some((config, creator_pubkey)))
+    }
+
+    /// Store contacts list for persistence across restarts
+    pub async fn store_contacts(&self, contacts: &[crate::types::Contact]) -> Result<()> {
+        use serde_json;
+        
+        let contacts_json = serde_json::to_string(contacts)
+            .map_err(|e| UnifiedStoreError::Serialization(e))?;
+        
+        let encrypted_content = self.encrypt_for_self(contacts_json.as_bytes())?;
+        
+        let event = EventBuilder::new(KIND_CONTACT_LIST, encrypted_content)
+            .tag(Tag::custom(TagKind::Custom("data_type".into()), vec!["contact_list".to_string()]))
+            .sign(&self.keys).await?;
+        
+        self.store_event(event).await?;
+        Ok(())
+    }
+
+    /// Load contacts list from storage
+    pub async fn load_contacts(&self) -> Result<Vec<crate::types::Contact>> {
+        let filter = Filter::new()
+            .kind(KIND_CONTACT_LIST)
+            .author(self.keys.public_key())
+            .limit(1); // Only get the most recent
+        
+        let events = self.query_events(filter).await?;
+        
+        if let Some(event) = events.last() {
+            // Decrypt the content
+            let decrypted_data = self.decrypt_from_self(&event.content)?;
+            let contacts_json = String::from_utf8(decrypted_data)
+                .map_err(|e| UnifiedStoreError::Database(format!("Invalid UTF-8: {}", e)))?;
+            
+            // Deserialize contacts
+            let contacts: Vec<crate::types::Contact> = serde_json::from_str(&contacts_json)
+                .map_err(|e| UnifiedStoreError::Serialization(e))?;
+            
+            Ok(contacts)
+        } else {
+            // No contacts stored yet
+            Ok(Vec::new())
+        }
     }
 }
 

@@ -26,11 +26,28 @@ impl ConnectionStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
+    #[serde(serialize_with = "serialize_pubkey", deserialize_with = "deserialize_pubkey")]
     pub pubkey: PublicKey,
     pub name: Option<String>,
     pub profile: Option<Profile>,
+}
+
+// Custom serialization for PublicKey
+fn serialize_pubkey<S>(pubkey: &PublicKey, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&pubkey.to_hex())
+}
+
+fn deserialize_pubkey<'de, D>(deserializer: D) -> Result<PublicKey, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let hex_str = String::deserialize(deserializer)?;
+    PublicKey::from_hex(&hex_str).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone)]

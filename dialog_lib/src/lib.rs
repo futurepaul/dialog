@@ -56,6 +56,7 @@ pub struct DialogLib {
     conversations: Arc<RwLock<Vec<Conversation>>>,
     pending_invites: Arc<RwLock<Vec<PendingInvite>>>,
     subscription_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    store: Arc<UnifiedEventStore>,
 }
 
 impl DialogLib {
@@ -132,6 +133,15 @@ impl DialogLib {
             debug_log!("DialogLib: - {} (status: {:?})", url, info.status());
         }
         
+        // Load contacts from storage
+        debug_log!("DialogLib: Loading contacts from storage...");
+        let stored_contacts = store.load_contacts().await
+            .unwrap_or_else(|e| {
+                debug_log!("DialogLib: Failed to load contacts: {}", e);
+                Vec::new()
+            });
+        debug_log!("DialogLib: Loaded {} contacts from storage", stored_contacts.len());
+        
         Ok(Self {
             mls_service,
             keys,
@@ -139,10 +149,11 @@ impl DialogLib {
             relay_url,
             connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
             active_conversation: Arc::new(RwLock::new(None)),
-            contacts: Arc::new(RwLock::new(Vec::new())),
+            contacts: Arc::new(RwLock::new(stored_contacts)),
             conversations: Arc::new(RwLock::new(Vec::new())),
             pending_invites: Arc::new(RwLock::new(Vec::new())),
             subscription_handle: Arc::new(Mutex::new(None)),
+            store: store.clone(),
         })
     }
     
@@ -177,6 +188,38 @@ impl DialogLib {
         };
         
         contacts.push(contact);
+        
+        // Save contacts to storage
+        debug_log!("DialogLib: Saving {} contacts to storage", contacts.len());
+        if let Err(e) = self.store.store_contacts(&contacts).await {
+            debug_log!("DialogLib: Failed to save contacts: {}", e);
+            // Don't fail the operation if storage fails
+        }
+        
+        Ok(())
+    }
+
+    /// Remove a contact
+    pub async fn remove_contact(&self, pubkey: &str) -> Result<()> {
+        let pk = PublicKey::parse(pubkey)
+            .map_err(|e| DialogError::General(format!("Invalid public key: {}", e)))?;
+        
+        let mut contacts = self.contacts.write().await;
+        
+        // Find and remove the contact
+        let initial_len = contacts.len();
+        contacts.retain(|c| c.pubkey != pk);
+        
+        // Only save if something was actually removed
+        if contacts.len() < initial_len {
+            // Save contacts to storage
+            debug_log!("DialogLib: Saving {} contacts to storage after removal", contacts.len());
+            if let Err(e) = self.store.store_contacts(&contacts).await {
+                debug_log!("DialogLib: Failed to save contacts: {}", e);
+                // Don't fail the operation if storage fails
+            }
+        }
+        
         Ok(())
     }
     

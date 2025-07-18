@@ -762,7 +762,7 @@ async fn main() -> Result<(), CliError> {
             let pubkey = sub_matches.get_one::<String>("pubkey").unwrap();
             let name = sub_matches.get_one::<String>("name").map(|s| s.as_str());
             let storage = create_storage(&sk_hex).await?;
-            contact::add_contact(&storage, pubkey, name.is_some()).await?;
+            contact::add_contact(&storage, pubkey, name).await?;
         }
         
         Some(("list-contacts", _)) => {
