@@ -4,12 +4,13 @@ pub mod service;
 pub mod config;
 pub mod debug;
 pub mod unified_store;
-// pub mod mls_processor; // Temporarily disabled for compilation
-// pub mod unified_service; // Temporarily disabled for compilation
 pub mod mls_events;
 pub mod mls_events_extended;
 pub mod mls_service;
 pub mod mls_service_init;
+pub mod storage_debug;
+pub mod event_kinds;
+pub mod relay_sync;
 
 #[cfg(test)]
 mod test_utils;
@@ -21,7 +22,6 @@ mod tests;
 pub use types::*;
 pub use errors::*;
 pub use service::MlsService;
-// pub use unified_service::UnifiedMlsService; // Temporarily disabled
 pub use config::DialogConfig;
 
 // Re-export unified store types

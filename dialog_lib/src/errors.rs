@@ -46,6 +46,12 @@ pub enum DialogError {
     
     #[error("Event builder error: {0}")]
     EventBuilder(#[from] nostr::event::builder::Error),
+    
+    #[error("Not found: {0}")]
+    NotFound(String),
+    
+    #[error("Network error: {0}")]
+    Network(String),
 }
 
 pub type Result<T> = std::result::Result<T, DialogError>;

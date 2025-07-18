@@ -1,6 +1,8 @@
 use crate::{CliError, CliStorage};
 use std::fs;
 use std::path::{Path, PathBuf};
+use dialog_lib::storage_debug::StorageFilter;
+use nostr_sdk::prelude::*;
 
 pub async fn wipe_db(storage: &CliStorage, confirm: bool) -> Result<(), CliError> {
     if !confirm {
@@ -110,6 +112,69 @@ pub async fn import_db(storage_path: &Path, input: &str) -> Result<(), CliError>
         .map_err(|e| CliError::General(format!("Failed to extract archive: {}", e)))?;
     
     println!("Database imported successfully");
+    
+    Ok(())
+}
+
+pub async fn inspect_db(storage: &CliStorage, kinds: Option<Vec<u16>>, details: bool) -> Result<(), CliError> {
+    // Build filter
+    let mut filter = StorageFilter::new();
+    
+    if let Some(kind_numbers) = kinds {
+        let event_kinds: Vec<Kind> = kind_numbers.into_iter()
+            .map(|k| {
+                // Handle standard MLS kinds
+                match k {
+                    443 => Kind::MlsKeyPackage,
+                    444 => Kind::MlsWelcome,
+                    445 => Kind::MlsGroupMessage,
+                    _ => Kind::Custom(k),
+                }
+            })
+            .collect();
+        filter = filter.kinds(event_kinds);
+    }
+    
+    if details {
+        filter = filter.show_details();
+    }
+    
+    // Use the inspect_storage method via mls_service
+    storage.mls_service.store().inspect_storage(Some(filter))
+        .map_err(|e| CliError::Storage(e.into()))?;
+    
+    Ok(())
+}
+
+pub async fn export_events_json(storage: &CliStorage, output: Option<&str>, kinds: Option<Vec<u16>>) -> Result<(), CliError> {
+    // Build filter
+    let mut filter = StorageFilter::new();
+    
+    if let Some(kind_numbers) = kinds {
+        let event_kinds: Vec<Kind> = kind_numbers.into_iter()
+            .map(|k| {
+                // Handle standard MLS kinds
+                match k {
+                    443 => Kind::MlsKeyPackage,
+                    444 => Kind::MlsWelcome,
+                    445 => Kind::MlsGroupMessage,
+                    _ => Kind::Custom(k),
+                }
+            })
+            .collect();
+        filter = filter.kinds(event_kinds);
+    }
+    
+    // Export events
+    let json = storage.mls_service.store().export_events_json(Some(filter))
+        .map_err(|e| CliError::Storage(e.into()))?;
+    
+    if let Some(output_path) = output {
+        fs::write(output_path, json)?;
+        println!("Events exported to: {}", output_path);
+    } else {
+        println!("{}", json);
+    }
     
     Ok(())
 }

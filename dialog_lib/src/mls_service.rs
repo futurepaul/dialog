@@ -29,6 +29,11 @@ impl std::fmt::Debug for MlsService {
 }
 
 impl MlsService {
+    /// Get a reference to the store
+    pub fn store(&self) -> &Arc<UnifiedEventStore> {
+        &self.store
+    }
+
     /// Get access to the underlying MLS provider (for testing)
     #[cfg(test)]
     pub fn provider(&self) -> &dialog_mls::LmdbDialogMlsProvider<LmdbBackend> {
@@ -299,7 +304,7 @@ impl MlsService {
                         // Try to parse the welcome to see what key package it's looking for
                         use openmls::prelude::*;
                         use openmls::prelude::tls_codec::Deserialize;
-                        if let Ok(welcome_msg) = MlsMessageIn::tls_deserialize(&mut welcome.as_ref()) {
+                        if let Ok(_welcome_msg) = MlsMessageIn::tls_deserialize(&mut welcome.as_ref()) {
                             debug_log!("Welcome message parsed successfully, checking details...");
                             // The actual key package reference is encrypted, but we can log basic info
                         }

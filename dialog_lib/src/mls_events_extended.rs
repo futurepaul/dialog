@@ -80,6 +80,8 @@ impl MlsKeyPackageBundleEvent {
         );
         
         let event = EventBuilder::new(KIND_MLS_KEY_PACKAGE_BUNDLE, content)
+            // CRITICAL: Add unique 'd' tag to prevent addressable event replacement
+            .tag(Tag::custom(nostr::TagKind::d(), vec![hex::encode(&self.hash_ref)]))
             .tag(Tag::custom(nostr::TagKind::Custom("mls_type".into()), vec!["key_package_bundle".to_string()]))
             .tag(Tag::custom(nostr::TagKind::Custom("hash_ref".into()), vec![hex::encode(&self.hash_ref)]))
             .tag(Tag::custom(nostr::TagKind::Custom("expires".into()), vec![self.expiry.to_string()]))

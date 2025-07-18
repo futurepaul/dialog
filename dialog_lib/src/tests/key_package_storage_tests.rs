@@ -213,10 +213,45 @@ async fn test_multiple_key_packages_storage() {
         let result = service.generate_key_package().await.unwrap();
         results.push(result);
         println!("Generated key package {}", i + 1);
+        
+        // Delay to ensure different timestamps (nostr timestamps have second precision)
+        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     }
     
     // Verify all are stored
     let bundles = load_user_key_packages(&store).await.unwrap();
+    
+    // Debug: Check all events of kind 30001
+    use nostr::Filter;
+    let debug_filter = Filter::new()
+        .kind(crate::event_kinds::MLS_KEY_PACKAGE_BUNDLE)
+        .author(store.keys().public_key());
+    let all_events = store.query_events(debug_filter).await.unwrap();
+    println!("DEBUG: Found {} total events of kind 30001", all_events.len());
+    
+    // Also check the raw backend
+    let all_events_raw = store.backend().get_all_events().unwrap();
+    let kind_30001_events: Vec<_> = all_events_raw.iter()
+        .filter(|e| e.kind == crate::event_kinds::MLS_KEY_PACKAGE_BUNDLE)
+        .collect();
+    println!("DEBUG: Found {} raw events of kind 30001 in backend", kind_30001_events.len());
+    
+    // Debug raw events
+    for (i, event) in kind_30001_events.iter().enumerate() {
+        println!("  Raw Event {}: id={}, created_at={}", i + 1, event.id, event.created_at);
+    }
+    
+    for (i, event) in all_events.iter().enumerate() {
+        println!("  Event {}: id={}, created_at={}", i + 1, event.id, event.created_at);
+        // Look for d tag
+        for tag in event.tags.iter() {
+            let tag_kind = tag.kind();
+            if tag_kind == nostr::TagKind::d() {
+                println!("    d-tag: {:?}", tag.content());
+            }
+        }
+    }
+    
     println!("Expected 5 bundles, found {}", bundles.len());
     for (i, bundle) in bundles.iter().enumerate() {
         println!("Bundle {}: hash={}", i+1, hex::encode(&bundle.hash_ref));

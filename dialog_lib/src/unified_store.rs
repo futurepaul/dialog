@@ -99,9 +99,27 @@ impl UnifiedEventStore {
     pub fn keys(&self) -> &Keys {
         &self.keys
     }
+    
+
+    /// Inspect storage contents with optional filtering
+    pub fn inspect_storage(&self, filter: Option<crate::storage_debug::StorageFilter>) -> Result<()> {
+        let inspector = crate::storage_debug::StorageInspector::new(&self.backend);
+        inspector.print_storage_summary(filter)
+    }
+
+    /// Export events as JSON with optional filtering
+    pub fn export_events_json(&self, filter: Option<crate::storage_debug::StorageFilter>) -> Result<String> {
+        let inspector = crate::storage_debug::StorageInspector::new(&self.backend);
+        inspector.export_events_json(filter)
+    }
+
+    /// Create a storage filter for inspection
+    pub fn create_storage_filter() -> crate::storage_debug::StorageFilter {
+        crate::storage_debug::StorageFilter::new()
+    }
 
     pub async fn store_event(&self, event: Event) -> Result<()> {
-        self.backend.store_event(&event)
+        self.backend.store_event_separated(&event)
     }
 
     pub async fn query_events(&self, filter: Filter) -> Result<Vec<Event>> {
@@ -186,12 +204,22 @@ impl UnifiedEventStore {
             KIND_PROCESSING_CHECKPOINT,
         ];
         
+        let group_id_hex = hex::encode(group_id);
+        
         for kind in kinds {
             let filter = Filter::new()
-                .kind(kind)
-                .custom_tag(SingleLetterTag::lowercase(Alphabet::G), hex::encode(group_id));
+                .kind(kind);
             
-            let events = self.query_events(filter).await?;
+            let mut events = self.query_events(filter).await?;
+            
+            // Filter by group tag manually (same as get_cached_mls_state)
+            events.retain(|event| {
+                event.tags.iter().any(|tag| {
+                    let tag_values = tag.as_slice();
+                    tag_values.len() >= 2 && tag_values[0] == "group" && tag_values[1] == group_id_hex
+                })
+            });
+            
             for event in events {
                 self.delete_event(event.id).await?;
             }

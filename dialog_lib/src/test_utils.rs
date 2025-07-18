@@ -28,6 +28,14 @@ pub mod test_helpers {
     }
 }
 
+// Async test helper
+#[cfg(test)]
+pub async fn create_test_store(keys: &nostr::Keys) -> crate::UnifiedEventStore {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    crate::UnifiedEventStore::new(temp_dir.path(), keys.clone())
+        .expect("Failed to create test store")
+}
+
 // Simple test event creator for tests
 #[cfg(test)]
 pub fn create_test_event(id: &str, kind: nostr_sdk::prelude::Kind) -> nostr_sdk::prelude::Event {

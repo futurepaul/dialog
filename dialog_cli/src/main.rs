@@ -549,6 +549,44 @@ async fn main() -> Result<(), CliError> {
                 )
         )
         .subcommand(
+            Command::new("inspect-db")
+                .about("Inspect LMDB storage contents")
+                .arg(
+                    Arg::new("kinds")
+                        .long("kinds")
+                        .short('k')
+                        .value_name("KINDS")
+                        .help("Filter by event kinds (comma-separated numbers, e.g., 443,444,445)")
+                        .value_parser(clap::value_parser!(String))
+                )
+                .arg(
+                    Arg::new("details")
+                        .long("details")
+                        .short('d')
+                        .help("Show detailed event information")
+                        .action(clap::ArgAction::SetTrue)
+                )
+        )
+        .subcommand(
+            Command::new("export-events")
+                .about("Export events to JSON")
+                .arg(
+                    Arg::new("output")
+                        .long("output")
+                        .short('o')
+                        .value_name("FILE")
+                        .help("Output file path (prints to stdout if not specified)")
+                )
+                .arg(
+                    Arg::new("kinds")
+                        .long("kinds")
+                        .short('k')
+                        .value_name("KINDS")
+                        .help("Filter by event kinds (comma-separated numbers)")
+                        .value_parser(clap::value_parser!(String))
+                )
+        )
+        .subcommand(
             Command::new("import-db")
                 .about("Restore from backup")
                 .arg(
@@ -688,6 +726,38 @@ async fn main() -> Result<(), CliError> {
             let output = sub_matches.get_one::<String>("output").unwrap();
             let storage = create_offline_storage(&sk_hex).await?;
             database::export_db(&storage, output).await?;
+        }
+        
+        Some(("inspect-db", sub_matches)) => {
+            let kinds_str = sub_matches.get_one::<String>("kinds");
+            let details = sub_matches.get_flag("details");
+            
+            let kinds = if let Some(kinds_str) = kinds_str {
+                Some(kinds_str.split(',')
+                    .filter_map(|s| s.trim().parse::<u16>().ok())
+                    .collect())
+            } else {
+                None
+            };
+            
+            let storage = create_offline_storage(&sk_hex).await?;
+            database::inspect_db(&storage, kinds, details).await?;
+        }
+        
+        Some(("export-events", sub_matches)) => {
+            let output = sub_matches.get_one::<String>("output").map(|s| s.as_str());
+            let kinds_str = sub_matches.get_one::<String>("kinds");
+            
+            let kinds = if let Some(kinds_str) = kinds_str {
+                Some(kinds_str.split(',')
+                    .filter_map(|s| s.trim().parse::<u16>().ok())
+                    .collect())
+            } else {
+                None
+            };
+            
+            let storage = create_offline_storage(&sk_hex).await?;
+            database::export_events_json(&storage, output, kinds).await?;
         }
         
         Some(("import-db", sub_matches)) => {

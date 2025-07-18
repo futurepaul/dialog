@@ -19,7 +19,6 @@ pub mod groups;
 pub mod key_packages;
 pub mod lmdb_storage_provider;
 pub mod key_package_persistence;
-pub mod unified_storage_provider;
 
 pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
 pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider, LmdbDialogMlsProvider};
@@ -27,10 +26,6 @@ pub use error::Error;
 pub use lmdb_storage_provider::{LmdbBackend, LmdbStorageProvider};
 pub use extension::NostrGroupDataExtension;
 pub use key_packages::KeyPackageResult;
-pub use unified_storage_provider::{UnifiedBackend, UnifiedStorageProvider, UnifiedStorageError};
-
-/// Type alias for DialogMlsProvider with UnifiedStorageProvider
-pub type UnifiedDialogMlsProvider<B> = DialogMlsProvider<UnifiedStorageProvider<B>>;
 
 /// Result type for Dialog MLS operations
 pub type Result<T> = std::result::Result<T, Error>;
@@ -46,9 +41,6 @@ pub type MemoryDialogMls = DialogMls<MemoryDialogMlsProvider>;
 
 /// Type alias for LMDB-based DialogMls
 pub type LmdbDialogMls<B> = DialogMls<LmdbDialogMlsProvider<B>>;
-
-/// Type alias for UnifiedStorageProvider-based DialogMls
-pub type UnifiedDialogMls<B> = DialogMls<UnifiedDialogMlsProvider<B>>;
 
 /// Explicit state that callers manage
 #[derive(Debug, Clone)]
@@ -336,24 +328,6 @@ impl<B: LmdbBackend> LmdbDialogMls<B> {
         Self {
             ciphersuite,
             provider: LmdbDialogMlsProvider::new_with_lmdb(backend),
-        }
-    }
-}
-
-impl<B: UnifiedBackend> UnifiedDialogMls<B> {
-    /// Create a new DialogMls instance with UnifiedStorageProvider
-    pub fn new_with_unified_backend(backend: Arc<B>) -> Self {
-        Self {
-            ciphersuite: DEFAULT_CIPHERSUITE,
-            provider: DialogMlsProvider::new_with_storage(UnifiedStorageProvider::new(backend)),
-        }
-    }
-
-    /// Create a new DialogMls instance with custom ciphersuite and UnifiedStorageProvider
-    pub fn with_ciphersuite_and_unified_backend(ciphersuite: Ciphersuite, backend: Arc<B>) -> Self {
-        Self {
-            ciphersuite,
-            provider: DialogMlsProvider::new_with_storage(UnifiedStorageProvider::new(backend)),
         }
     }
 }
