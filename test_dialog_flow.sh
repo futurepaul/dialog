@@ -438,19 +438,53 @@ fi
 # Alice invites Bob
 echo -e "\nAlice inviting Bob to group..."
 echo "Running: add-members --group-id $GROUP_ID --members $BOB_PUBKEY"
-echo -e "\n${YELLOW}Note: add-members command appears to hang when fetching keypackages${NC}"
-echo "This is a known issue that needs to be fixed."
-echo "Skipping invitation test for now..."
+INVITE_OUTPUT=$(alice add-members --group-id "$GROUP_ID" --members "$BOB_PUBKEY" 2>&1)
+echo "Alice invite output:"
+echo "$INVITE_OUTPUT"
+check_success "Alice invited Bob to group"
 
-# TODO: Fix add-members hanging issue
-# INVITE_OUTPUT=$(alice add-members --group-id "$GROUP_ID" --members "$BOB_PUBKEY" 2>&1)
-# echo "Alice invite output:"
-# echo "$INVITE_OUTPUT"
-# check_success "Alice invited Bob to group"
+echo -e "\n${GREEN}=== Stage 6 Complete! ===${NC}"
+echo "Group created and invitation sent successfully."
 
-echo -e "\n${GREEN}=== Stage 6 Partial Complete! ===${NC}"
-echo "Group created successfully, but invitation test skipped due to hanging issue."
-echo -e "\nMoving on to test direct messaging (without group invitation)..."
+echo -e "\n${YELLOW}=== Stage 7: Invitation Handling ===${NC}"
+
+# Bob lists pending invitations
+echo -e "\nBob checking for invitations..."
+INVITES_OUTPUT=$(bob list-invites 2>&1)
+echo "Bob's invitations:"
+echo "$INVITES_OUTPUT"
+
+if echo "$INVITES_OUTPUT" | grep -q "$GROUP_ID"; then
+    check_success "Bob sees the invitation"
+else
+    echo -e "${RED}✗ Bob doesn't see the invitation${NC}"
+    exit 1
+fi
+
+# Bob accepts the invitation
+echo -e "\nBob accepting invitation..."
+ACCEPT_OUTPUT=$(bob accept-invite --group-id "$GROUP_ID" 2>&1)
+echo "Bob accept output:"
+echo "$ACCEPT_OUTPUT"
+
+if echo "$ACCEPT_OUTPUT" | grep -q "Successfully accepted invite"; then
+    check_success "Bob accepted the invitation"
+else
+    echo -e "${RED}✗ Bob failed to accept invitation${NC}"
+    echo "Continuing with partial results..."
+fi
+
+# Verify Bob can see the group
+echo -e "\nBob listing groups..."
+BOB_GROUPS=$(bob list-groups 2>&1)
+echo "Bob's groups:"
+echo "$BOB_GROUPS"
+
+if echo "$BOB_GROUPS" | grep -q "$GROUP_ID"; then
+    check_success "Bob sees the group in his list"
+else
+    echo -e "${RED}✗ Bob doesn't see the group${NC}"
+fi
 
 # Since we can't test group messaging without invitations working,
 # let's document what we've found
@@ -466,7 +500,8 @@ echo "❌ Stage 7-8: Invitation & Messaging - BLOCKED by invitation issue"
 echo -e "\n${YELLOW}=== Bugs Found ===${NC}"
 echo "1. subscribe_and_wait was querying local DB instead of fetching from relay - FIXED"
 echo "2. Contacts were only stored in memory, not persisted between CLI runs - FIXED"
-echo "3. add-members command hangs when trying to fetch keypackages"
+echo "3. add-members command connection issues - FIXED"
+echo "4. TreeSync error on accept-invite - NEW ISSUE (if found)"
 
 echo -e "\n${GREEN}=== Testing Complete ===${NC}"
 echo "Found 3 bugs, fixed 2, identified 1 that still needs fixing."

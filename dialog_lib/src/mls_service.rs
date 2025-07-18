@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
 use crate::{Result, UnifiedEventStore, unified_store::lmdb_backend::LmdbBackend, debug_log};
+use openmls_traits::storage::StorageProvider;
 use dialog_mls::{
     LmdbDialogMls, NostrGroupConfigData, KeyPackageResult,
     GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult
@@ -28,6 +29,12 @@ impl std::fmt::Debug for MlsService {
 }
 
 impl MlsService {
+    /// Get access to the underlying MLS provider (for testing)
+    #[cfg(test)]
+    pub fn provider(&self) -> &dialog_mls::LmdbDialogMlsProvider<LmdbBackend> {
+        self.mls.provider()
+    }
+    
     /// Create a new MLS service (without restoration - use new_with_restoration for full init)
     pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
         let backend = store.backend();
@@ -59,6 +66,8 @@ impl MlsService {
     
     /// Generate a key package for the current user
     pub async fn generate_key_package(&self) -> Result<KeyPackageResult> {
+        debug_log!("MlsService: Starting key package generation for user {}", self.keys.public_key());
+        
         // Generate a new key package using dialog_mls
         let kp_result = self.mls.generate_key_package(&self.keys.public_key())?;
         
@@ -81,6 +90,16 @@ impl MlsService {
             .map_err(|e| crate::DialogError::General(format!("Failed to validate key package: {:?}", e)))?;
         let hash_ref = key_package.hash_ref(self.mls.provider().crypto())
             .map_err(|e| crate::DialogError::General(format!("Failed to get hash ref: {:?}", e)))?;
+        
+        debug_log!("Key package hash ref: {}", hex::encode(hash_ref.as_slice()));
+        
+        // Debug: Check if key package is immediately accessible in OpenMLS storage
+        // Use the hash reference from the parsed key package
+        match self.mls.provider().storage().key_package::<_, openmls::prelude::KeyPackageBundle>(&hash_ref) {
+            Ok(Some(_)) => debug_log!("✓ Key package IS accessible in OpenMLS storage immediately after generation"),
+            Ok(None) => debug_log!("✗ Key package NOT found in OpenMLS storage after generation! This is the bug!"),
+            Err(e) => debug_log!("✗ Error checking key package in storage: {:?}", e),
+        }
         
         // Store the complete bundle
         store_complete_key_package(
@@ -234,8 +253,61 @@ impl MlsService {
         // Process the welcome using dialog_mls
         // The welcome message contains a reference to a specific key package
         // that was previously generated and stored in the OpenMLS provider.
-        // We don't need to generate a new key package here.
-        let result = self.mls.process_welcome(welcome)?;
+        debug_log!("Processing welcome message ({} bytes)", welcome.len());
+        
+        // Before processing, ensure our key packages are available
+        // This is critical for CLI usage where each command creates a new process
+        let bundles = crate::mls_events_extended::load_user_key_packages(&self.store).await?;
+        debug_log!("Found {} key package bundles for user before processing welcome", bundles.len());
+        
+        // Log available hash refs for debugging
+        for bundle in &bundles {
+            debug_log!("  Available key package: hash={}", hex::encode(&bundle.hash_ref));
+            
+            // Check if this key package is accessible in OpenMLS storage
+            // First need to parse and get the hash reference from the key package
+            use openmls::prelude::*;
+            use openmls::prelude::tls_codec::Deserialize;
+            
+            if let Ok(key_package_in) = KeyPackageIn::tls_deserialize(&mut bundle.key_package.as_slice()) {
+                if let Ok(key_package) = key_package_in.validate(self.mls.provider().crypto(), ProtocolVersion::default()) {
+                    if let Ok(hash_ref) = key_package.hash_ref(self.mls.provider().crypto()) {
+                        match self.mls.provider().storage().key_package::<_, openmls::prelude::KeyPackageBundle>(&hash_ref) {
+                            Ok(Some(_)) => debug_log!("    ✓ Key package IS accessible in OpenMLS storage"),
+                            Ok(None) => {
+                                debug_log!("    ✗ Key package NOT found in OpenMLS storage!");
+                            },
+                            Err(e) => debug_log!("    ✗ Error checking key package: {:?}", e),
+                        }
+                    }
+                }
+            }
+        }
+        
+        let result = match self.mls.process_welcome(welcome) {
+            Ok(result) => result,
+            Err(e) => {
+                debug_log!("Failed to process welcome: {:?}", e);
+                // Check if it's a key package error and provide more context
+                if let dialog_mls::Error::GenericStorageError(ref msg) = e {
+                    if msg.contains("NoMatchingKeyPackage") {
+                        debug_log!("NoMatchingKeyPackage error - this usually means:");
+                        debug_log!("  1. The key package was not found in OpenMLS storage");
+                        debug_log!("  2. The key package hash reference doesn't match");
+                        debug_log!("  3. The key package has expired");
+                        
+                        // Try to parse the welcome to see what key package it's looking for
+                        use openmls::prelude::*;
+                        use openmls::prelude::tls_codec::Deserialize;
+                        if let Ok(welcome_msg) = MlsMessageIn::tls_deserialize(&mut welcome.as_ref()) {
+                            debug_log!("Welcome message parsed successfully, checking details...");
+                            // The actual key package reference is encrypted, but we can log basic info
+                        }
+                    }
+                }
+                return Err(e.into());
+            }
+        };
         
         // Store the new group state
         self.store.store_mls_group_state(&result.group_state).await?;

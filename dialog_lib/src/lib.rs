@@ -14,6 +14,9 @@ pub mod mls_service_init;
 #[cfg(test)]
 mod test_utils;
 
+#[cfg(test)]
+mod tests;
+
 // Re-export commonly used types
 pub use types::*;
 pub use errors::*;

@@ -15,10 +15,25 @@ This document outlines a comprehensive integration test for the dialog_cli that 
 ## Environment Setup
 
 ```bash
+# Start the local Nostr relay first
+nak serve --verbose
+
+# In a new terminal, set up the environment
 export DIALOG_RELAY="ws://localhost:10547"
 export TEST_DIR="/tmp/dialog_test_$(date +%s)"
 mkdir -p $TEST_DIR
+
+# Build the CLI
+cargo build --bin dialog_cli
 ```
+
+### Important Setup Notes
+
+1. **Each CLI command creates a new process** - This means that each command runs with its own DialogLib instance and connection. The connection is established when the command starts and dropped when it ends.
+
+2. **Connection lifecycle issues** - The CLI storage's connection status check is not reliable since connections can be dropped. This was causing the "Not connected to any relays" error even when a relay URL was configured.
+
+3. **Secret key usage** - The CLI uses the `DIALOG_SECRET_KEY` environment variable or the `--secret-key` flag to identify users. Each user needs their own secret key.
 
 ## Test Stages
 
@@ -51,15 +66,15 @@ mkdir -p $TEST_DIR
 - [x] Bob publishes keypackages
 - [x] Verify keypackages are available for both users
 
-### Stage 6: Group Creation ⚠️
+### Stage 6: Group Creation ✅
 - [x] Alice creates a new group named "Test Conversation"
 - [x] Capture group ID from creation output
 - [x] Verify Alice can list groups and see the new group
-- [ ] ~~Alice invites Bob to the group~~ (blocked by hanging issue)
+- [x] Alice invites Bob to the group (fixed connection issue)
 
-### Stage 7: Invitation Handling ❌
-- [ ] Bob lists pending invitations (blocked by invitation issue)
-- [ ] Bob accepts the invitation from Alice (blocked by invitation issue)
+### Stage 7: Invitation Handling ⚠️
+- [x] Bob lists pending invitations (works after connection fix)
+- [ ] Bob accepts the invitation from Alice (blocked by TreeSync error)
 - [ ] Verify Bob can now see the group in his group list (blocked)
 - [ ] Verify both users see each other as group members (blocked)
 
@@ -170,9 +185,16 @@ dialog_cli fetch-messages --group-id <id>
    - Fixed by implementing encrypted local storage using custom Kind 29004 events
    - Contacts now persist across CLI command invocations
 
-3. **add-members hanging issue** 🔧 TO FIX
-   - The command hangs when trying to fetch keypackages
-   - Appears to be an issue with the fetch_events timeout or processing
+3. **add-members connection issue** ✅ FIXED
+   - The command was getting "Not connected to any relays" error
+   - Fixed by improving connection handling to check actual relay connection status
+   - Now properly establishes connection before fetching key packages
+   
+4. **Key package errors on accept-invite** 🔧 NEW ISSUE FOUND
+   - Getting `NoMatchingKeyPackage` error when Bob tries to accept invitation
+   - The welcome message references a key package hash that Bob has locally
+   - But the MLS service can't find it when creating the staged welcome
+   - This appears to be a key package storage/retrieval issue in the MLS service
 
 ## Current Test Results Summary
 
@@ -183,17 +205,18 @@ dialog_cli fetch-messages --group-id <id>
 - **Stage 4**: Contact Management (after fixing persistence)
 - **Stage 5**: KeyPackage Publishing
 
-### ⚠️ Partially Working (1/8 core stages)
-- **Stage 6**: Group Creation (creation works, invitation hangs)
+### ⚠️ Partially Working (2/8 core stages)
+- **Stage 6**: Group Creation (creation works, invitation sending works after fix)
+- **Stage 7**: Invitation Handling (Bob can see invites but accept fails with TreeSync error)
 
-### ❌ Blocked Stages (2/8 core stages)
-- **Stage 7**: Invitation Handling (blocked by add-members issue)
-- **Stage 8**: Message Exchange (blocked by invitation issue)
+### ❌ Blocked Stages (1/8 core stages)
+- **Stage 8**: Message Exchange (blocked by TreeSync error in accept-invite)
 
 ### Outstanding Issues
-1. **add-members command hangs** when fetching keypackages from relay
-   - This blocks group invitation functionality
-   - Without invitations, group messaging cannot be tested
+1. **TreeSync InvalidNodeSignature error** when accepting invitations
+   - Bob gets error when trying to join group via accept-invite
+   - Likely due to key package mismatch between local storage and relay
+   - This blocks group messaging functionality
 
 ## Implementation Details
 
@@ -203,6 +226,13 @@ dialog_cli fetch-messages --group-id <id>
 - Contact data is encrypted using NIP-04 self-encryption
 - Contacts are automatically loaded on DialogLib startup
 - Contacts are automatically saved when added/removed
+
+### Connection Handling Fix for CLI Commands
+- Problem: Each CLI command creates a new process with its own DialogLib instance
+- The `storage.connection_status` check was unreliable as connections could be dropped
+- Solution: Check actual relay connection status using `client.relays()` and `RelayStatus::Connected`
+- If no active connections, establish connection before proceeding with operations
+- Applied fix to: `add_members_to_group`, `list_pending_invites`, `accept_invite`, and `accept_all_invites`
 
 ### Test Script Features
 - Comprehensive testing from identity generation through messaging

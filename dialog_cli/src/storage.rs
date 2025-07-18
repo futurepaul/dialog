@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use home::home_dir;
 use nostr::{PublicKey, Keys};
+use nostr_sdk::prelude::*;
 use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib};
 use dialog_lib::mls_service::MlsService;
 use dialog_lib::types::ConnectionStatus;
+use crate::CliError;
 
 pub struct CliStorage {
     pub mls_service: MlsService,
@@ -91,6 +94,104 @@ impl CliStorage {
         self.dialog_lib.as_ref().ok_or_else(|| 
             DialogError::General("Relay connection required for this operation. Use a command that connects to relay first.".to_string())
         )
+    }
+    
+    /// Checks if we're currently connected to any relays
+    /// 
+    /// This is a read-only check that doesn't attempt to establish connections.
+    /// Use `ensure_connected()` if you need to establish a connection.
+    /// 
+    /// # Returns
+    /// 
+    /// * `Ok(usize)` - The number of connected relays
+    /// * `Err(CliError)` - If no DialogLib instance is available (offline mode)
+    pub async fn check_connection(&self) -> Result<usize, CliError> {
+        let dialog_lib = self.dialog_lib.as_ref().ok_or_else(|| 
+            CliError::General("No relay connection available. This command requires online mode.".to_string())
+        )?;
+        
+        let client = dialog_lib.client();
+        let relays = client.relays().await;
+        let connected_count = relays.iter()
+            .filter(|(_, info)| matches!(info.status(), RelayStatus::Connected))
+            .count();
+            
+        Ok(connected_count)
+    }
+    
+    /// Gets the current connection status
+    pub fn connection_status(&self) -> ConnectionStatus {
+        self.connection_status
+    }
+    
+    /// Ensures that we have an active relay connection
+    /// 
+    /// This method checks if we're connected to any relays, and if not:
+    /// 1. Adds the default relay if no relays are configured
+    /// 2. Attempts to connect to all configured relays
+    /// 3. Verifies that at least one connection was established
+    /// 4. Updates the connection_status field accordingly
+    /// 
+    /// This is used throughout the CLI to ensure we have connectivity before
+    /// performing operations that require fetching data from relays (like
+    /// fetching key packages, listing invites, etc.)
+    /// 
+    /// # Returns
+    /// 
+    /// * `Ok(usize)` - The number of connected relays
+    /// * `Err(CliError)` - If connection fails or no relays could be connected
+    pub async fn ensure_connected(&mut self) -> Result<usize, CliError> {
+        // First check if we have a dialog_lib instance
+        let dialog_lib = self.dialog_lib.as_ref().ok_or_else(|| 
+            CliError::General("Relay connection required for this operation. Use a command that connects to relay first.".to_string())
+        )?;
+        
+        let client = dialog_lib.client();
+        
+        // Check current relay connections
+        let relays = client.relays().await;
+        let connected_count = relays.iter()
+            .filter(|(_, info)| matches!(info.status(), RelayStatus::Connected))
+            .count();
+        
+        // If already connected, update status and return the count
+        if connected_count > 0 {
+            self.connection_status = ConnectionStatus::Connected;
+            return Ok(connected_count);
+        }
+        
+        println!("No active relay connections. Establishing connection...");
+        self.connection_status = ConnectionStatus::Connecting;
+        
+        // Get relay URL before we need to use client again
+        let relay_url = self.relay_url.clone();
+        
+        // Add relay if not already added
+        if relays.is_empty() {
+            client.add_relay(&relay_url).await
+                .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
+        }
+        
+        // Connect to all relays
+        client.connect().await;
+        
+        // Wait for connection to establish
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        
+        // Verify connection
+        let relays_after = client.relays().await;
+        let connected_after = relays_after.iter()
+            .filter(|(_, info)| matches!(info.status(), RelayStatus::Connected))
+            .count();
+            
+        if connected_after == 0 {
+            self.connection_status = ConnectionStatus::Disconnected;
+            return Err(CliError::General("Failed to establish relay connection".to_string()));
+        }
+        
+        self.connection_status = ConnectionStatus::Connected;
+        println!("Connected to {} relay(s)", connected_after);
+        Ok(connected_after)
     }
 }
 

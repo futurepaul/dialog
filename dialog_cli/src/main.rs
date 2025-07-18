@@ -23,6 +23,8 @@ macro_rules! debug_println {
 mod storage;
 use storage::CliStorage;
 
+mod relay_utils;
+
 mod commands;
 use commands::{database, connection, identity, contact, group, message};
 
@@ -790,8 +792,8 @@ async fn main() -> Result<(), CliError> {
             let name = sub_matches.get_one::<String>("name").unwrap();
             let description = sub_matches.get_one::<String>("description").map(|s| s.as_str());
             let members = sub_matches.get_one::<String>("members").map(|s| s.as_str());
-            let storage = create_storage(&sk_hex).await?;
-            group::create_group_with_members(&storage, name, description, members).await?;
+            let mut storage = create_storage(&sk_hex).await?;
+            group::create_group_with_members(&mut storage, name, description, members).await?
         }
         
         Some(("list-groups-verbose", _)) => {
@@ -820,8 +822,8 @@ async fn main() -> Result<(), CliError> {
         Some(("add-members", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             let members = sub_matches.get_one::<String>("members").unwrap();
-            let storage = create_storage(&sk_hex).await?;
-            group::add_members_to_group(&storage, group_id, members).await?;
+            let mut storage = create_storage(&sk_hex).await?;
+            group::add_members_to_group(&mut storage, group_id, members).await?
         }
         
         Some(("remove-member", sub_matches)) => {
@@ -845,14 +847,14 @@ async fn main() -> Result<(), CliError> {
         }
         
         Some(("list-invites", _)) => {
-            let storage = create_storage(&sk_hex).await?;
-            group::list_pending_invites(&storage).await?;
+            let mut storage = create_storage(&sk_hex).await?;
+            group::list_pending_invites(&mut storage).await?
         }
         
         Some(("accept-invite", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_storage(&sk_hex).await?;
-            group::accept_invite(&storage, group_id).await?;
+            let mut storage = create_storage(&sk_hex).await?;
+            group::accept_invite(&mut storage, group_id).await?
         }
         
         Some(("reject-invite", sub_matches)) => {
@@ -862,8 +864,8 @@ async fn main() -> Result<(), CliError> {
         }
         
         Some(("accept-all-invites", _)) => {
-            let storage = create_storage(&sk_hex).await?;
-            group::accept_all_invites(&storage).await?;
+            let mut storage = create_storage(&sk_hex).await?;
+            group::accept_all_invites(&mut storage).await?;
         }
         
         // Messaging commands

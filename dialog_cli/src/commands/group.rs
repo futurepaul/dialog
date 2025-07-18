@@ -1,9 +1,10 @@
 use crate::{CliError, CliStorage};
 use dialog_mls::NostrGroupConfigData;
 use nostr::{PublicKey, Kind};
+use nostr_sdk::prelude::*;
 
 pub async fn create_group_with_members(
-    storage: &CliStorage,
+    storage: &mut CliStorage,
     name: &str,
     description: Option<&str>,
     members: Option<&str>
@@ -144,13 +145,10 @@ pub async fn delete_group(storage: &CliStorage, group_id: &str) -> Result<(), Cl
 }
 
 pub async fn add_members_to_group(
-    storage: &CliStorage,
+    storage: &mut CliStorage,
     group_id: &str,
     members: &str
 ) -> Result<(), CliError> {
-    use nostr_sdk::prelude::*;
-    use dialog_lib::types::ConnectionStatus;
-    
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
     // Parse member list (comma-separated public keys)
@@ -173,19 +171,8 @@ pub async fn add_members_to_group(
         println!("  {}", pk.to_hex());
     }
     
-    // Check if we're connected to any relays
-    if storage.connection_status != ConnectionStatus::Connected {
-        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
-    }
-    
-    // Ensure we're connected to fetch key packages
-    let relays = storage.dialog_lib()?.client().relays().await;
-    if relays.is_empty() {
-        storage.dialog_lib()?.client().add_relay(&storage.relay_url).await
-            .map_err(|e| CliError::General(format!("Failed to add relay: {}", e)))?;
-        storage.dialog_lib()?.client().connect().await;
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    }
+    // Ensure we have an active connection to fetch key packages
+    storage.ensure_connected().await?;
     
     // Fetch key packages for each member from relays
     let mut members_with_key_packages = Vec::new();
@@ -337,13 +324,9 @@ pub async fn remove_member_from_group(
     Ok(())
 }
 
-pub async fn list_pending_invites(storage: &CliStorage) -> Result<(), CliError> {
-    use dialog_lib::types::ConnectionStatus;
-    
-    // Check if we're connected to any relays
-    if storage.connection_status != ConnectionStatus::Connected {
-        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
-    }
+pub async fn list_pending_invites(storage: &mut CliStorage) -> Result<(), CliError> {
+    // Ensure we have an active connection to fetch invites
+    storage.ensure_connected().await?;
     
     println!("Fetching pending invites...");
     
@@ -388,13 +371,9 @@ pub async fn list_pending_invites(storage: &CliStorage) -> Result<(), CliError> 
     Ok(())
 }
 
-pub async fn accept_invite(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
-    use dialog_lib::types::ConnectionStatus;
-    
-    // Check if we're connected to any relays
-    if storage.connection_status != ConnectionStatus::Connected {
-        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
-    }
+pub async fn accept_invite(storage: &mut CliStorage, group_id: &str) -> Result<(), CliError> {
+    // Ensure we have an active connection
+    storage.ensure_connected().await?;
     
     println!("Accepting invite for group: {}", group_id);
     
@@ -452,13 +431,9 @@ pub async fn reject_invite(_storage: &CliStorage, group_id: &str) -> Result<(), 
     Ok(())
 }
 
-pub async fn accept_all_invites(storage: &CliStorage) -> Result<(), CliError> {
-    use dialog_lib::types::ConnectionStatus;
-    
-    // Check if we're connected to any relays
-    if storage.connection_status != ConnectionStatus::Connected {
-        return Err(CliError::General("Not connected to any relays. Use 'dialog_cli --sk env connect' first".to_string()));
-    }
+pub async fn accept_all_invites(storage: &mut CliStorage) -> Result<(), CliError> {
+    // Ensure we have an active connection
+    storage.ensure_connected().await?;
     
     println!("Accepting all pending invites...");
     
