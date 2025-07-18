@@ -3,6 +3,7 @@
 use nostr::PublicKey;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
+use openmls_traits::storage::StorageProvider;
 use tls_codec::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -31,7 +32,7 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     /// A KeyPackageResult containing the serialized key package, signature keypair, and parsed key package
     pub fn generate_key_package(&self, identity: &PublicKey) -> Result<KeyPackageResult> {
         // Create credential with Nostr pubkey
-        let credential = BasicCredential::new(identity.to_string().into_bytes());
+        let credential = BasicCredential::new(identity.to_bytes().to_vec());
 
         // Generate signature keypair for this key package
         let signature_keypair = SignatureKeyPair::new(self.ciphersuite.signature_algorithm())?;
@@ -58,9 +59,15 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         // Serialize for storage/transport
         let serialized_key_package = key_package.tls_serialize_detached()?;
         
-        // NOTE: The key package bundle is automatically stored in the OpenMLS provider
-        // when built using KeyPackage::builder().build(). The bundle contains the
-        // private keys needed to decrypt welcome messages that use this key package.
+        // CRITICAL FIX: Explicitly store the KeyPackageBundle in OpenMLS storage
+        // The builder() method creates the bundle but doesn't automatically store it
+        // We need to explicitly store it so it's available for welcome message processing
+        let hash_ref = key_package.hash_ref(self.provider.crypto())?;
+        self.provider.storage().write_key_package(&hash_ref, &key_package_bundle)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to store key package bundle: {:?}", e)))?;
+        
+        // NOTE: The key package bundle is now explicitly stored in the OpenMLS provider
+        // This ensures it's available for welcome message processing across sessions
 
         Ok(KeyPackageResult {
             serialized_key_package,
