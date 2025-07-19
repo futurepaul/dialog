@@ -4,9 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 use nostr::{SingleLetterTag, Alphabet, Tag, TagKind};
-use nostr::base64::Engine;
 use tempfile::TempDir;
-use dialog_mls::MlsGroupState;
 
 pub mod lmdb_backend;
 use lmdb_backend::LmdbBackend;
@@ -29,15 +27,6 @@ pub enum UnifiedStoreError {
 
 type Result<T> = std::result::Result<T, UnifiedStoreError>;
 
-// Error conversion from dialog_mls LmdbStorageError
-impl From<dialog_mls::lmdb_storage_provider::LmdbStorageError<UnifiedStoreError>> for UnifiedStoreError {
-    fn from(e: dialog_mls::lmdb_storage_provider::LmdbStorageError<UnifiedStoreError>) -> Self {
-        match e {
-            dialog_mls::lmdb_storage_provider::LmdbStorageError::Backend(backend_err) => backend_err,
-            other => UnifiedStoreError::Database(format!("MLS storage error: {:?}", other)),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MlsStateType {
@@ -90,10 +79,6 @@ impl UnifiedEventStore {
         Arc::clone(&self.backend)
     }
     
-    /// Debug utility to list all keys in MLS storage
-    pub fn debug_list_mls_keys(&self) -> Result<Vec<(String, usize)>> {
-        self.backend.debug_list_mls_keys()
-    }
     
     /// Get a reference to the keys
     pub fn keys(&self) -> &Keys {
@@ -294,287 +279,21 @@ impl UnifiedEventStore {
         Ok(decrypted.into_bytes())
     }
     
-    // MLS-specific storage methods
+    // Memory storage methods for OpenMLS MemoryStorage persistence
     
-    pub async fn store_mls_group(&self, group_id: &[u8], epoch: u64) -> Result<()> {
-        use crate::mls_events::MlsGroupStateEvent;
-        
-        let event_data = MlsGroupStateEvent {
-            group_id: group_id.to_vec(),
-            epoch,
-            group_type: "dialog".to_string(),
-        };
-        
-        let event = event_data.to_event(&self.keys)?;
-        self.store_event(event).await?;
-        
-        Ok(())
+    /// Store the entire serialized MemoryStorage blob
+    pub async fn store_mls_memory_storage(&self, identity: &str, data: &[u8]) -> Result<()> {
+        self.backend.store_mls_memory_storage(identity, data)
     }
     
-    pub async fn load_mls_group(&self, group_id: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.backend.get_mls_group(group_id)
+    /// Load the entire serialized MemoryStorage blob
+    pub async fn load_mls_memory_storage(&self, identity: &str) -> Result<Option<Vec<u8>>> {
+        self.backend.load_mls_memory_storage(identity)
     }
     
-    pub async fn get_mls_group_state(&self, group_id: &[u8]) -> Result<MlsGroupState> {
-        // For now, create a minimal MlsGroupState
-        // TODO: Implement proper state loading from storage
-        let serialized_group = self.load_mls_group(group_id).await?
-            .ok_or_else(|| UnifiedStoreError::Database("Group not found".to_string()))?;
-        
-        Ok(MlsGroupState {
-            group_id: group_id.to_vec(),
-            serialized_group,
-            epoch: 0, // TODO: Load actual epoch from storage
-            exporter_secrets: Default::default(), // TODO: Load actual secrets
-        })
-    }
-    
-    pub async fn list_mls_groups(&self) -> Result<Vec<Vec<u8>>> {
-        self.backend.list_mls_groups()
-            .map(|ids| ids.into_iter()
-                .filter_map(|id| hex::decode(id).ok())
-                .collect())
-    }
-    
-    pub async fn store_key_package(&self, kp: &[u8], expiry: Timestamp) -> Result<()> {
-        use crate::mls_events::MlsKeyPackageEvent;
-        
-        let event_data = MlsKeyPackageEvent {
-            key_package: kp.to_vec(),
-            expiry,
-            credential_type: "basic".to_string(),
-        };
-        
-        let event = event_data.to_event(&self.keys)?;
-        self.store_event(event).await?;
-        
-        // Also store in LMDB for quick access
-        self.backend.store_key_package(&self.keys.public_key(), kp)?;
-        
-        Ok(())
-    }
-    
-    pub async fn get_valid_key_package(&self) -> Result<Option<Vec<u8>>> {
-        use crate::mls_events::KIND_MLS_KEY_PACKAGE;
-        
-        // First try LMDB backend
-        if let Some(kp) = self.backend.get_key_package(&self.keys.public_key())? {
-            return Ok(Some(kp));
-        }
-        
-        // Fallback to events
-        let filter = Filter::new()
-            .kind(KIND_MLS_KEY_PACKAGE)
-            .author(self.keys.public_key())
-            .limit(10);
-        
-        let events = self.query_events(filter).await?;
-        let now = Timestamp::now();
-        
-        for event in events {
-            if let Some(expiry) = event.tags.expiration() {
-                if *expiry > now {
-                    if let Ok(kp) = nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
-                        return Ok(Some(kp));
-                    }
-                }
-            }
-        }
-        
-        Ok(None)
-    }
-    
-    pub async fn cleanup_expired_key_packages(&self) -> Result<usize> {
-        use crate::mls_events::KIND_MLS_KEY_PACKAGE;
-        
-        let filter = Filter::new()
-            .kind(KIND_MLS_KEY_PACKAGE)
-            .author(self.keys.public_key());
-        
-        let events = self.query_events(filter).await?;
-        let now = Timestamp::now();
-        let mut deleted = 0;
-        
-        for event in events {
-            if let Some(expiry) = event.tags.expiration() {
-                if *expiry <= now {
-                    self.delete_event(event.id).await?;
-                    deleted += 1;
-                }
-            }
-        }
-        
-        Ok(deleted)
-    }
-    
-    pub async fn store_pending_welcome(&self, welcome: &[u8], from: PublicKey) -> Result<()> {
-        use crate::mls_events::MlsWelcomeEvent;
-        use nostr::hashes::{Hash, sha256::Hash as Sha256};
-        
-        let welcome_id = hex::encode(Sha256::hash(welcome).as_byte_array());
-        
-        // Extract group_id from welcome if possible
-        // For now, use empty group_id
-        let event_data = MlsWelcomeEvent {
-            welcome: welcome.to_vec(),
-            from_pubkey: from,
-            group_id: vec![],
-        };
-        
-        let event = event_data.to_event(&self.keys)?;
-        self.store_event(event).await?;
-        
-        // Also store in LMDB for quick access
-        self.backend.store_pending_welcome(&welcome_id, &from, welcome)?;
-        
-        Ok(())
-    }
-    
-    pub async fn get_pending_welcomes(&self) -> Result<Vec<(PublicKey, Vec<u8>)>> {
-        self.backend.get_pending_welcomes()
-            .map(|welcomes| welcomes.into_iter()
-                .map(|(_, from, welcome)| (from, welcome))
-                .collect())
-    }
-    
-    pub async fn store_epoch_secret(&self, group_id: &[u8], epoch: u64, secret: &[u8]) -> Result<()> {
-        use crate::mls_events::MlsEpochSecretEvent;
-        
-        let event_data = MlsEpochSecretEvent {
-            group_id: group_id.to_vec(),
-            epoch,
-            secret: secret.to_vec(),
-        };
-        
-        let event = event_data.to_event(&self.keys)?;
-        self.store_event(event).await?;
-        
-        // Also store in LMDB for quick access
-        self.backend.store_epoch_secret(group_id, epoch, secret)?;
-        
-        Ok(())
-    }
-    
-    pub async fn get_epoch_secret(&self, group_id: &[u8], epoch: u64) -> Result<Option<Vec<u8>>> {
-        self.backend.get_epoch_secret(group_id, epoch)
-    }
-    
-    /// Store full MLS group state (including serialized group)
-    pub async fn store_mls_group_state(&self, state: &dialog_mls::MlsGroupState) -> Result<()> {
-        // Store the serialized group state directly
-        self.backend.store_mls_group(&state.group_id, &state.serialized_group)?;
-        
-        // Also create event for tracking
-        self.store_mls_group(&state.group_id, state.epoch).await?;
-        
-        // Store all epoch secrets
-        for (epoch, secret) in &state.exporter_secrets {
-            self.store_epoch_secret(&state.group_id, *epoch, secret).await?;
-        }
-        
-        Ok(())
-    }
-    
-    /// Store complete group metadata for recreation
-    pub async fn store_group_metadata(
-        &self,
-        group_id: &[u8],
-        metadata: &dialog_mls::NostrGroupConfigData,
-        creator_pubkey: &PublicKey,
-    ) -> Result<()> {
-        use serde_json;
-        
-        let metadata_json = serde_json::json!({
-            "group_id": nostr::util::hex::encode(group_id),
-            "name": metadata.name,
-            "description": metadata.description,
-            "creator": creator_pubkey.to_hex(),
-            "admins": metadata.admins.iter().map(|pk| pk.to_hex()).collect::<Vec<_>>(),
-            "relays": metadata.relays,
-            "image_url": metadata.image_url,
-            "created_at": Timestamp::now().as_u64(),
-        });
-        
-        let metadata_bytes = serde_json::to_vec(&metadata_json)
-            .map_err(|e| UnifiedStoreError::Serialization(e))?;
-        
-        // Store using the group state cache mechanism
-        self.cache_mls_state(
-            group_id,
-            MlsStateType::GroupStateCache,
-            metadata_bytes,
-        ).await
-    }
-    
-    /// Retrieve complete group metadata for recreation
-    pub async fn get_group_metadata(
-        &self,
-        group_id: &[u8],
-    ) -> Result<Option<(dialog_mls::NostrGroupConfigData, PublicKey)>> {
-        use serde_json;
-        
-        // Get metadata from cache
-        let metadata_bytes = match self.get_cached_mls_state(
-            group_id,
-            MlsStateType::GroupStateCache,
-        ).await? {
-            Some(data) => data,
-            None => return Ok(None),
-        };
-        
-        // Parse metadata
-        let metadata_json: serde_json::Value = serde_json::from_slice(&metadata_bytes)
-            .map_err(|e| UnifiedStoreError::Serialization(e))?;
-        
-        let name = metadata_json["name"]
-            .as_str()
-            .ok_or_else(|| UnifiedStoreError::Database("Missing name in metadata".to_string()))?;
-        
-        let description = metadata_json["description"]
-            .as_str()
-            .ok_or_else(|| UnifiedStoreError::Database("Missing description in metadata".to_string()))?;
-            
-        let creator_hex = metadata_json["creator"]
-            .as_str()
-            .ok_or_else(|| UnifiedStoreError::Database("Missing creator in metadata".to_string()))?;
-            
-        let creator_pubkey = PublicKey::from_hex(creator_hex)
-            .map_err(|e| UnifiedStoreError::Database(format!("Invalid creator pubkey: {}", e)))?;
-        
-        let admins = metadata_json["admins"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str())
-                    .filter_map(|hex| PublicKey::from_hex(hex).ok())
-                    .collect()
-            })
-            .unwrap_or_else(|| vec![creator_pubkey.clone()]);
-        
-        let relays = metadata_json["relays"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        
-        let image_url = metadata_json["image_url"]
-            .as_str()
-            .map(|s| s.to_string());
-        
-        let config = dialog_mls::NostrGroupConfigData {
-            name: name.to_string(),
-            description: description.to_string(),
-            admins,
-            relays,
-            image_url,
-            image_key: None, // Not stored yet
-        };
-        
-        Ok(Some((config, creator_pubkey)))
+    /// Delete the serialized MemoryStorage blob
+    pub async fn delete_mls_memory_storage(&self, identity: &str) -> Result<()> {
+        self.backend.delete_mls_memory_storage(identity)
     }
 
     /// Store contacts list for persistence across restarts

@@ -86,33 +86,10 @@ impl<'a> StorageInspector<'a> {
         println!("\n## MLS Storage");
         println!("----------------");
 
-        // MLS Groups
-        let groups = self.backend.get_all_mls_groups()?;
-        println!("\n### MLS Groups: {}", groups.len());
-        if filter.as_ref().map_or(false, |f| f.show_details) && !groups.is_empty() {
-            for (group_id, _) in groups.iter().take(3) {
-                println!("  - Group ID: {}", hex::encode(group_id));
-            }
-            if groups.len() > 3 {
-                println!("  ... and {} more", groups.len() - 3);
-            }
-        }
-
-        // Key Packages
-        let key_packages = self.backend.get_all_key_packages()?;
-        println!("\n### Key Package Storage:");
-        for (pubkey, count) in key_packages.iter() {
-            println!("  - Public Key: {} has ~{} key packages", 
-                    pubkey, count);
-        }
-
-        // Welcomes
-        let welcomes = self.backend.get_all_welcomes()?;
-        println!("\n### Welcome Messages: {}", welcomes.len());
-
-        // Epoch Secrets
-        let epoch_secrets = self.backend.get_all_epoch_secrets()?;
-        println!("\n### Epoch Secrets: {}", epoch_secrets.len());
+        // MLS state is now persisted in MemoryStorage blobs
+        println!("\n### MLS Storage:");
+        println!("  - MLS state is now persisted through MemoryStorage serialization");
+        println!("  - Key packages, groups, and all MLS data are stored in memory blobs");
 
         Ok(())
     }
@@ -122,26 +99,10 @@ impl<'a> StorageInspector<'a> {
         println!("\n## OpenMLS Storage Provider");
         println!("---------------------------");
 
-        let storage_entries = self.backend.get_all_mls_storage()?;
-        let mut entries_by_type: HashMap<String, usize> = HashMap::new();
-
-        let total_entries = storage_entries.len();
-        
-        for (key, _value) in storage_entries {
-            // OpenMLS keys typically start with a label
-            let key_type = extract_openmls_key_type(&key);
-            *entries_by_type.entry(key_type).or_default() += 1;
-        }
-
-        if entries_by_type.is_empty() {
-            println!("No OpenMLS storage entries found");
-        } else {
-            println!("\n### Storage Entries by Type:");
-            for (key_type, count) in entries_by_type.iter() {
-                println!("  - {}: {}", key_type, count);
-            }
-            println!("\nTotal OpenMLS storage entries: {}", total_entries);
-        }
+        println!("\n### Storage Model:");
+        println!("  - OpenMLS state is now stored in serialized MemoryStorage blobs");
+        println!("  - One blob per user identity contains all MLS state");
+        println!("  - Automatic persistence on MLS operations");
 
         Ok(())
     }

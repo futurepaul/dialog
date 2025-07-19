@@ -57,6 +57,10 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
 
         // Create credential for the creator
         let credential_with_key = self.create_credential_with_keys(creator_identity, creator_signature_keypair)?;
+        
+        // Debug: Log credential info
+        println!("DEBUG: Creating group with credential for identity: {:?}", creator_identity);
+        println!("DEBUG: Signature key public: {} bytes", credential_with_key.signature_key.as_slice().len());
 
         // Create group creation config
         let mls_group_create_config = MlsGroupCreateConfig::builder()
@@ -204,6 +208,7 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             .build();
         
         println!("DEBUG: Creating staged welcome...");
+        // Welcome is already a deserialized type, not raw bytes
         
         // Create staged welcome
         let staged_welcome = StagedWelcome::new_from_welcome(
@@ -211,7 +216,10 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             &mls_group_config,
             welcome,
             None, // No ratchet tree
-        ).map_err(|e| Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e)))?;
+        ).map_err(|e| {
+            println!("DEBUG: StagedWelcome creation failed with: {:?}", e);
+            Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e))
+        })?;
         
         // Extract Nostr group data from group context
         // In OpenMLS 0.6, we need to convert the StagedWelcome to an MlsGroup first

@@ -1,9 +1,7 @@
 use heed::{Database, Env, EnvOpenOptions};
 use heed::types::{Str, SerdeJson};
 use nostr_sdk::prelude::*;
-use nostr::base64::Engine;
 use std::path::Path;
-use std::collections::HashMap;
 use super::{UnifiedStoreError, Result};
 use crate::debug_log;
 use serde::{Serialize, Deserialize};
@@ -28,13 +26,9 @@ pub struct LmdbBackend {
     env: Env,
     events: Database<Str, SerdeJson<Event>>,
     index_by_kind: Database<SerdeJson<(Kind, Timestamp)>, Str>,
-    index_by_author: Database<SerdeJson<(PublicKey, Timestamp)>, Str>,
-    // MLS-specific databases
-    mls_groups: Database<Str, heed::types::Bytes>,           // group_id -> MlsGroupState
-    mls_key_packages: Database<Str, heed::types::Bytes>,     // pubkey -> Vec<KeyPackage>
-    mls_welcomes: Database<Str, heed::types::Bytes>,         // welcome_id -> (PublicKey, Welcome)
-    mls_epoch_secrets: Database<Str, heed::types::Bytes>,    // (group_id, epoch) -> secret
-    mls_storage: Database<heed::types::Bytes, heed::types::Bytes>, // Generic MLS StorageProvider storage
+    _index_by_author: Database<SerdeJson<(PublicKey, Timestamp)>, Str>,
+    // Memory storage database for serialized OpenMLS MemoryStorage blobs
+    mls_memory_storage: Database<Str, heed::types::Bytes>,   // identity -> serialized MemoryStorage
     // Storage separation databases
     public_events: Database<Str, SerdeJson<Event>>,          // Events safe to sync
     private_events: Database<Str, SerdeJson<Event>>,         // Events that must NEVER sync
@@ -65,7 +59,7 @@ impl LmdbBackend {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(10 * 1024 * 1024 * 1024) // 10GB
-                .max_dbs(16) // Increased for MLS databases
+                .max_dbs(10) // Reduced after MLS cleanup
                 .open(&db_dir)
                 .map_err(|e| UnifiedStoreError::Database(e.to_string()))?
         };
@@ -80,16 +74,8 @@ impl LmdbBackend {
         let index_by_author = env.create_database(&mut wtxn, Some("index_by_author"))
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
-        // Create MLS-specific databases
-        let mls_groups = env.create_database(&mut wtxn, Some("mls_groups"))
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        let mls_key_packages = env.create_database(&mut wtxn, Some("mls_key_packages"))
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        let mls_welcomes = env.create_database(&mut wtxn, Some("mls_welcomes"))
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        let mls_epoch_secrets = env.create_database(&mut wtxn, Some("mls_epoch_secrets"))
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        let mls_storage = env.create_database(&mut wtxn, Some("mls_storage"))
+        // Create memory storage database
+        let mls_memory_storage = env.create_database(&mut wtxn, Some("mls_memory_storage"))
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
         // Create storage separation databases
@@ -107,12 +93,8 @@ impl LmdbBackend {
             env,
             events,
             index_by_kind,
-            index_by_author,
-            mls_groups,
-            mls_key_packages,
-            mls_welcomes,
-            mls_epoch_secrets,
-            mls_storage,
+            _index_by_author: index_by_author,
+            mls_memory_storage,
             public_events,
             private_events,
             sync_metadata,
@@ -296,99 +278,10 @@ impl LmdbBackend {
     }
     
 
-    /// Get all MLS groups (for inspection)
-    pub fn get_all_mls_groups(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut groups = Vec::new();
-        let iter = self.mls_groups.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-        for result in iter {
-            let (key, value) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            groups.push((key.as_bytes().to_vec(), value.to_vec()));
-        }
-        
-        Ok(groups)
-    }
 
-    /// Get all key packages (for inspection)
-    pub fn get_all_key_packages(&self) -> Result<HashMap<String, usize>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut packages = HashMap::new();
-        let iter = self.mls_key_packages.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-        for result in iter {
-            let (key, value) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-            // Just count the packages for now
-            let count = value.len() / 100; // Rough estimate
-            packages.insert(key.to_string(), count);
-        }
-        
-        Ok(packages)
-    }
 
-    /// Get all welcomes (for inspection)
-    pub fn get_all_welcomes(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut welcomes = Vec::new();
-        let iter = self.mls_welcomes.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-        for result in iter {
-            let (key, value) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            welcomes.push((key.to_string(), value.to_vec()));
-        }
-        
-        Ok(welcomes)
-    }
 
-    /// Get all epoch secrets (for inspection)
-    pub fn get_all_epoch_secrets(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut secrets = Vec::new();
-        let iter = self.mls_epoch_secrets.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-        for result in iter {
-            let (key, value) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            // Key is (group_id, epoch) serialized
-            secrets.push((key.as_bytes().to_vec(), value.to_vec()));
-        }
-        
-        Ok(secrets)
-    }
 
-    /// Get all OpenMLS storage entries (for inspection)
-    pub fn get_all_mls_storage(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut entries = Vec::new();
-        let iter = self.mls_storage.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-        for result in iter {
-            let (key, value) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            entries.push((key.to_vec(), value.to_vec()));
-        }
-        
-        Ok(entries)
-    }
 
     pub fn query_by_filter(&self, filter: &Filter) -> Result<Vec<Event>> {
         let rtxn = self.env.read_txn()
@@ -446,7 +339,7 @@ impl LmdbBackend {
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
         // Try to get the event from any database to remove from indexes
-        let event = self.public_events.get(&wtxn, id)
+        let _event = self.public_events.get(&wtxn, id)
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?
             .or_else(|| self.private_events.get(&wtxn, id)
                 .map_err(|e| UnifiedStoreError::Database(e.to_string())).ok()?)
@@ -468,14 +361,17 @@ impl LmdbBackend {
     }
     
     
-    // MLS-specific storage methods
+    // Memory storage methods for OpenMLS MemoryStorage persistence
     
-    pub fn store_mls_group(&self, group_id: &[u8], group_state: &[u8]) -> Result<()> {
+    /// Store the entire serialized MemoryStorage blob
+    /// This is used to persist all OpenMLS state including HPKE keys
+    pub fn store_mls_memory_storage(&self, identity: &str, data: &[u8]) -> Result<()> {
+        debug_log!("Storing MLS MemoryStorage for {} - {} bytes", identity, data.len());
+        
         let mut wtxn = self.env.write_txn()
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
-        let group_id_hex = hex::encode(group_id);
-        self.mls_groups.put(&mut wtxn, &group_id_hex, group_state)
+        self.mls_memory_storage.put(&mut wtxn, identity, data)
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
         wtxn.commit()
@@ -484,247 +380,26 @@ impl LmdbBackend {
         Ok(())
     }
     
-    pub fn get_mls_group(&self, group_id: &[u8]) -> Result<Option<Vec<u8>>> {
+    /// Load the entire serialized MemoryStorage blob
+    pub fn load_mls_memory_storage(&self, identity: &str) -> Result<Option<Vec<u8>>> {
+        debug_log!("Loading MLS MemoryStorage for {}", identity);
+        
         let rtxn = self.env.read_txn()
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
-        let group_id_hex = hex::encode(group_id);
-        self.mls_groups.get(&rtxn, &group_id_hex)
+        self.mls_memory_storage.get(&rtxn, identity)
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))
             .map(|opt| opt.map(|bytes| bytes.to_vec()))
     }
     
-    pub fn list_mls_groups(&self) -> Result<Vec<String>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut group_ids = Vec::new();
-        let iter = self.mls_groups.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        for result in iter {
-            let (group_id, _) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            group_ids.push(group_id.to_string());
-        }
-        
-        Ok(group_ids)
-    }
-    
-    pub fn store_key_package(&self, pubkey: &PublicKey, key_package: &[u8]) -> Result<()> {
-        let mut wtxn = self.env.write_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let pubkey_hex = pubkey.to_hex();
-        self.mls_key_packages.put(&mut wtxn, &pubkey_hex, key_package)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        wtxn.commit()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        Ok(())
-    }
-    
-    pub fn get_key_package(&self, pubkey: &PublicKey) -> Result<Option<Vec<u8>>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let pubkey_hex = pubkey.to_hex();
-        self.mls_key_packages.get(&rtxn, &pubkey_hex)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))
-            .map(|opt| opt.map(|bytes| bytes.to_vec()))
-    }
-    
-    pub fn store_pending_welcome(&self, welcome_id: &str, from_pubkey: &PublicKey, welcome: &[u8]) -> Result<()> {
-        let mut wtxn = self.env.write_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        // Serialize the tuple (PublicKey, Welcome) as JSON
-        let data = serde_json::json!({
-            "from": from_pubkey.to_hex(),
-            "welcome": nostr::base64::engine::general_purpose::STANDARD.encode(welcome)
-        });
-        let serialized = serde_json::to_vec(&data)?;
-        
-        self.mls_welcomes.put(&mut wtxn, welcome_id, &serialized)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        wtxn.commit()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        Ok(())
-    }
-    
-    pub fn get_pending_welcomes(&self) -> Result<Vec<(String, PublicKey, Vec<u8>)>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut welcomes = Vec::new();
-        let iter = self.mls_welcomes.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        for result in iter {
-            let (welcome_id, data) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-            let parsed: serde_json::Value = serde_json::from_slice(data)?;
-            let from_hex = parsed["from"].as_str()
-                .ok_or_else(|| UnifiedStoreError::Database("Missing 'from' field".to_string()))?;
-            let from_pubkey = PublicKey::from_hex(from_hex)
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            let welcome_b64 = parsed["welcome"].as_str()
-                .ok_or_else(|| UnifiedStoreError::Database("Missing 'welcome' field".to_string()))?;
-            let welcome = nostr::base64::engine::general_purpose::STANDARD.decode(welcome_b64)
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            
-            welcomes.push((welcome_id.to_string(), from_pubkey, welcome));
-        }
-        
-        Ok(welcomes)
-    }
-    
-    pub fn store_epoch_secret(&self, group_id: &[u8], epoch: u64, secret: &[u8]) -> Result<()> {
-        let mut wtxn = self.env.write_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let key = format!("{}-{}", hex::encode(group_id), epoch);
-        self.mls_epoch_secrets.put(&mut wtxn, &key, secret)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        wtxn.commit()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        Ok(())
-    }
-    
-    pub fn get_epoch_secret(&self, group_id: &[u8], epoch: u64) -> Result<Option<Vec<u8>>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let key = format!("{}-{}", hex::encode(group_id), epoch);
-        self.mls_epoch_secrets.get(&rtxn, &key)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))
-            .map(|opt| opt.map(|bytes| bytes.to_vec()))
-    }
-
-    // Generic MLS StorageProvider methods
-    
-    /// Store MLS storage provider data
-    pub fn store_mls_data(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        debug_log!("Storing MLS data - key: {} ({} bytes), value: {} bytes", 
-                 hex::encode(key), key.len(), value.len());
+    /// Delete the serialized MemoryStorage blob
+    pub fn delete_mls_memory_storage(&self, identity: &str) -> Result<()> {
+        debug_log!("Deleting MLS MemoryStorage for {}", identity);
         
         let mut wtxn = self.env.write_txn()
             .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
         
-        self.mls_storage.put(&mut wtxn, key, value)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        wtxn.commit()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        debug_log!("Successfully stored MLS data");
-        Ok(())
-    }
-    
-    /// Get MLS storage provider data
-    pub fn get_mls_data(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        debug_log!("Getting MLS data - key: {} ({} bytes)", hex::encode(key), key.len());
-        
-        // Check if this is a key package lookup
-        if key.starts_with(b"KeyPackage") {
-            debug_log!("This is a KeyPackage lookup");
-            let hash_ref_part = &key[10..]; // Skip "KeyPackage"
-            let hash_ref_part_without_version = &hash_ref_part[..hash_ref_part.len()-2]; // Remove version bytes
-            debug_log!("Hash reference part: {} ({} bytes)", hex::encode(hash_ref_part_without_version), hash_ref_part_without_version.len());
-        }
-        
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        match self.mls_storage.get(&rtxn, key) {
-            Ok(Some(value)) => {
-                debug_log!("Found MLS data - {} bytes", value.len());
-                Ok(Some(value.to_vec()))
-            }
-            Ok(None) => {
-                debug_log!("MLS data not found");
-                Ok(None)
-            }
-            Err(e) => {
-                debug_log!("Error getting MLS data: {}", e);
-                Err(UnifiedStoreError::Database(e.to_string()))
-            }
-        }
-    }
-    
-    /// Delete MLS storage provider data
-    pub fn delete_mls_data(&self, key: &[u8]) -> Result<()> {
-        let mut wtxn = self.env.write_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        match self.mls_storage.delete(&mut wtxn, key) {
-            Ok(_) => {
-                wtxn.commit()
-                    .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-                Ok(())
-            }
-            Err(_) => Ok(()), // Already deleted or other error - treat as success
-        }
-    }
-    
-    /// Debug utility to list all keys in MLS storage
-    pub fn debug_list_mls_keys(&self) -> Result<Vec<(String, usize)>> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        let mut keys = Vec::new();
-        let iter = self.mls_storage.iter(&rtxn)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        for result in iter {
-            let (key, value) = result
-                .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-            keys.push((hex::encode(key), value.len()));
-        }
-        
-        Ok(keys)
-    }
-}
-
-// Implement the dialog_mls::LmdbBackend trait
-impl dialog_mls::lmdb_storage_provider::LmdbBackend for LmdbBackend {
-    type Error = UnifiedStoreError;
-    
-    fn store_mls_data(&self, key: &[u8], value: &[u8]) -> std::result::Result<(), Self::Error> {
-        let mut wtxn = self.env.write_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        self.mls_storage.put(&mut wtxn, key, value)
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        wtxn.commit()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        Ok(())
-    }
-    
-    fn get_mls_data(&self, key: &[u8]) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
-        let rtxn = self.env.read_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        match self.mls_storage.get(&rtxn, key) {
-            Ok(Some(value)) => Ok(Some(value.to_vec())),
-            Ok(None) => Ok(None),
-            Err(e) => Err(UnifiedStoreError::Database(e.to_string())),
-        }
-    }
-    
-    fn delete_mls_data(&self, key: &[u8]) -> std::result::Result<(), Self::Error> {
-        let mut wtxn = self.env.write_txn()
-            .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;
-        
-        match self.mls_storage.delete(&mut wtxn, key) {
+        match self.mls_memory_storage.delete(&mut wtxn, identity) {
             Ok(_) => {
                 wtxn.commit()
                     .map_err(|e| UnifiedStoreError::Database(e.to_string()))?;

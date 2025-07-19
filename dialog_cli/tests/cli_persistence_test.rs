@@ -1,5 +1,5 @@
-use dialog_lib::{DialogLib, PendingInvite};
-use nostr::{Keys, PublicKey};
+use dialog_lib::DialogLib;
+use nostr::Keys;
 use tempfile::TempDir;
 
 /// Test that simulates multiple CLI runs with persistent storage
@@ -37,7 +37,7 @@ async fn test_mls_persistence_across_cli_runs() -> Result<(), Box<dyn std::error
         
         // Bob publishes key packages
         println!("Bob publishing key packages...");
-        let key_package_ids = bob_lib.publish_key_packages().await?;
+        let key_package_ids = bob_lib.publish_key_packages(1).await?;
         println!("Bob published {} key packages", key_package_ids.len());
         
         // Store first key package ID for verification
@@ -67,7 +67,7 @@ async fn test_mls_persistence_across_cli_runs() -> Result<(), Box<dyn std::error
         
         // Alice publishes her key packages
         println!("Alice publishing key packages...");
-        alice_lib.publish_key_packages().await?;
+        alice_lib.publish_key_packages(1).await?;
         
         // Wait for Alice's key packages to propagate
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
@@ -209,7 +209,7 @@ async fn test_key_package_persistence() -> Result<(), Box<dyn std::error::Error>
             &storage_dir
         ).await?;
         
-        let kp_ids = lib.publish_key_packages().await?;
+        let kp_ids = lib.publish_key_packages(1).await?;
         let count = kp_ids.len();
         println!("Published {} key packages", count);
         
@@ -269,7 +269,7 @@ async fn test_cli_usage_pattern() -> Result<(), Box<dyn std::error::Error>> {
             &bob_storage_dir
         ).await?;
         
-        let kp_ids = bob_dialog.publish_key_packages().await?;
+        let kp_ids = bob_dialog.publish_key_packages(1).await?;
         println!("Published {} Bob's key packages", kp_ids.len());
     }
     
@@ -282,7 +282,7 @@ async fn test_cli_usage_pattern() -> Result<(), Box<dyn std::error::Error>> {
             &alice_storage_dir
         ).await?;
         
-        alice_dialog.publish_key_packages().await?;
+        alice_dialog.publish_key_packages(1).await?;
         let bob_pubkey = bob_keys.public_key();
         let conv_id = alice_dialog.create_conversation("Test Group", vec![bob_pubkey]).await?;
         println!("Created conversation: {}", conv_id);

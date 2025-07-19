@@ -33,6 +33,10 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     pub fn generate_key_package(&self, identity: &PublicKey) -> Result<KeyPackageResult> {
         // Create credential with Nostr pubkey
         let credential = BasicCredential::new(identity.to_bytes().to_vec());
+        
+        // Debug: Log credential creation
+        println!("DEBUG: Creating key package credential for identity: {:?}", identity);
+        println!("DEBUG: Identity bytes: {:?}", identity.to_bytes());
 
         // Generate signature keypair for this key package
         let signature_keypair = SignatureKeyPair::new(self.ciphersuite.signature_algorithm())?;

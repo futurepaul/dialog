@@ -105,6 +105,7 @@ impl CliStorage {
     /// 
     /// * `Ok(usize)` - The number of connected relays
     /// * `Err(CliError)` - If no DialogLib instance is available (offline mode)
+    #[allow(dead_code)]
     pub async fn check_connection(&self) -> Result<usize, CliError> {
         let dialog_lib = self.dialog_lib.as_ref().ok_or_else(|| 
             CliError::General("No relay connection available. This command requires online mode.".to_string())
@@ -120,6 +121,7 @@ impl CliStorage {
     }
     
     /// Gets the current connection status
+    #[allow(dead_code)]
     pub fn connection_status(&self) -> ConnectionStatus {
         self.connection_status
     }

@@ -4,7 +4,6 @@
 //! designed to work with event-sourced architectures and explicit state management.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use nostr::{PublicKey, UnsignedEvent};
 use openmls::prelude::*;
@@ -17,13 +16,10 @@ pub mod error;
 pub mod extension;
 pub mod groups;
 pub mod key_packages;
-pub mod lmdb_storage_provider;
-pub mod key_package_persistence;
 
 pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
-pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider, LmdbDialogMlsProvider};
+pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider};
 pub use error::Error;
-pub use lmdb_storage_provider::{LmdbBackend, LmdbStorageProvider};
 pub use extension::NostrGroupDataExtension;
 pub use key_packages::KeyPackageResult;
 
@@ -39,8 +35,6 @@ pub struct DialogMls<P: openmls_traits::OpenMlsProvider> {
 /// Type alias for the default MemoryStorage-based DialogMls
 pub type MemoryDialogMls = DialogMls<MemoryDialogMlsProvider>;
 
-/// Type alias for LMDB-based DialogMls
-pub type LmdbDialogMls<B> = DialogMls<LmdbDialogMlsProvider<B>>;
 
 /// Explicit state that callers manage
 #[derive(Debug, Clone)]
@@ -312,25 +306,13 @@ impl MemoryDialogMls {
             provider: MemoryDialogMlsProvider::new(),
         }
     }
-}
-
-impl<B: LmdbBackend> LmdbDialogMls<B> {
-    /// Create a new DialogMls instance with LMDB storage
-    pub fn new_with_lmdb(backend: Arc<B>) -> Self {
-        Self {
-            ciphersuite: DEFAULT_CIPHERSUITE,
-            provider: LmdbDialogMlsProvider::new_with_lmdb(backend),
-        }
-    }
-
-    /// Create a new DialogMls instance with custom ciphersuite and LMDB storage
-    pub fn with_ciphersuite_and_lmdb(ciphersuite: Ciphersuite, backend: Arc<B>) -> Self {
-        Self {
-            ciphersuite,
-            provider: LmdbDialogMlsProvider::new_with_lmdb(backend),
-        }
+    
+    /// Get mutable reference to the provider (needed for restore)
+    pub fn provider_mut(&mut self) -> &mut MemoryDialogMlsProvider {
+        &mut self.provider
     }
 }
+
 
 impl Default for MemoryDialogMls {
     fn default() -> Self {

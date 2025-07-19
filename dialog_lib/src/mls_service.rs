@@ -5,16 +5,15 @@
 
 use std::sync::Arc;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
-use crate::{Result, UnifiedEventStore, unified_store::lmdb_backend::LmdbBackend, debug_log};
-use openmls_traits::storage::StorageProvider;
+use crate::{Result, UnifiedEventStore, debug_log};
 use dialog_mls::{
-    LmdbDialogMls, NostrGroupConfigData, KeyPackageResult,
+    MemoryDialogMls, NostrGroupConfigData, KeyPackageResult,
     GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult
 };
 
 /// MLS Service that bridges dialog_mls and storage
 pub struct MlsService {
-    mls: LmdbDialogMls<LmdbBackend>,
+    mls: MemoryDialogMls,
     store: Arc<UnifiedEventStore>,
     keys: Keys,
 }
@@ -36,15 +35,15 @@ impl MlsService {
 
     /// Get access to the underlying MLS provider (for testing)
     #[cfg(test)]
-    pub fn provider(&self) -> &dialog_mls::LmdbDialogMlsProvider<LmdbBackend> {
+    pub fn provider(&self) -> &dialog_mls::MemoryDialogMlsProvider {
         self.mls.provider()
     }
     
     /// Create a new MLS service (without restoration - use new_with_restoration for full init)
     pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
-        let backend = store.backend();
+        // Always create fresh MemoryDialogMls - restoration happens in new_with_restoration
         Self {
-            mls: LmdbDialogMls::new_with_lmdb(backend),
+            mls: MemoryDialogMls::new(),
             store,
             keys,
         }
@@ -52,21 +51,43 @@ impl MlsService {
     
     /// Create a new MLS service with full state restoration
     pub async fn new_with_restoration(store: Arc<UnifiedEventStore>, keys: Keys) -> Result<Self> {
-        let backend = store.backend();
+        let mut mls = MemoryDialogMls::new();
+        
+        // Try to restore the serialized MemoryStorage from LMDB
+        let identity = keys.public_key().to_string();
+        if let Some(stored_data) = store.backend().load_mls_memory_storage(&identity)? {
+            debug_log!("Restoring MemoryStorage for {} - {} bytes", identity, stored_data.len());
+            mls.provider_mut().restore_storage(&stored_data)?;
+        } else {
+            debug_log!("No stored MemoryStorage found for {}, starting fresh", identity);
+        }
+        
         let service = Self {
-            mls: LmdbDialogMls::new_with_lmdb(backend),
-            store,
+            mls,
+            store: store.clone(),
             keys,
         };
         
-        // Initialize with state restoration
+        // Initialize with state restoration (this loads groups from nostr events)
         crate::mls_service_init::initialize_mls_with_restoration(
             &service.mls,
             &service.store,
             &service.keys
         ).await?;
         
+        // Save the current state after restoration
+        service.persist_memory_storage().await?;
+        
         Ok(service)
+    }
+    
+    /// Persist the current MemoryStorage to LMDB
+    async fn persist_memory_storage(&self) -> Result<()> {
+        let identity = self.keys.public_key().to_string();
+        let serialized = self.mls.provider().serialize_storage()?;
+        debug_log!("Persisting MemoryStorage for {} - {} bytes", identity, serialized.len());
+        self.store.backend().store_mls_memory_storage(&identity, &serialized)?;
+        Ok(())
     }
     
     /// Generate a key package for the current user
@@ -79,43 +100,21 @@ impl MlsService {
         // Store with 30 day expiry
         let expiry = Timestamp::now() + 86400 * 30;
         
-        // Store the basic key package event (for relay publishing)
-        self.store.store_key_package(&kp_result.serialized_key_package, expiry).await?;
+        // Store the key package event for relay publishing
+        use crate::mls_events::MlsKeyPackageEvent;
+        let event_data = MlsKeyPackageEvent {
+            key_package: kp_result.serialized_key_package.clone(),
+            expiry,
+            credential_type: "basic".to_string(),
+        };
+        let event = event_data.to_event(&self.keys)?;
+        self.store.store_event(event).await?;
         
-        // IMPORTANT: Also store the complete bundle with all cryptographic material
-        // This ensures we can restore the key package across sessions
-        use crate::mls_events_extended::store_complete_key_package;
+        debug_log!("Stored key package event for relay publishing");
+        debug_log!("Key packages are now persisted automatically in MemoryStorage");
         
-        // Parse the key package to get its hash reference
-        use openmls::prelude::*;
-        use openmls::prelude::tls_codec::Deserialize;
-        let key_package_in = KeyPackageIn::tls_deserialize(&mut kp_result.serialized_key_package.as_slice())
-            .map_err(|e| crate::DialogError::General(format!("Failed to parse key package: {:?}", e)))?;
-        let key_package = key_package_in.validate(self.mls.provider().crypto(), ProtocolVersion::default())
-            .map_err(|e| crate::DialogError::General(format!("Failed to validate key package: {:?}", e)))?;
-        let hash_ref = key_package.hash_ref(self.mls.provider().crypto())
-            .map_err(|e| crate::DialogError::General(format!("Failed to get hash ref: {:?}", e)))?;
-        
-        debug_log!("Key package hash ref: {}", hex::encode(hash_ref.as_slice()));
-        
-        // Debug: Check if key package is immediately accessible in OpenMLS storage
-        // Use the hash reference from the parsed key package
-        match self.mls.provider().storage().key_package::<_, openmls::prelude::KeyPackageBundle>(&hash_ref) {
-            Ok(Some(_)) => debug_log!("✓ Key package IS accessible in OpenMLS storage immediately after generation"),
-            Ok(None) => debug_log!("✗ Key package NOT found in OpenMLS storage after generation! This is the bug!"),
-            Err(e) => debug_log!("✗ Error checking key package in storage: {:?}", e),
-        }
-        
-        // Store the complete bundle
-        store_complete_key_package(
-            &self.store,
-            &kp_result.serialized_key_package,
-            hash_ref.as_slice(),
-            &kp_result.signature_keypair,
-            expiry
-        ).await?;
-        
-        debug_log!("Stored complete key package bundle with hash ref: {}", hex::encode(hash_ref.as_slice()));
+        // Persist MemoryStorage after generating key package
+        self.persist_memory_storage().await?;
         
         Ok(kp_result)
     }
@@ -145,21 +144,14 @@ impl MlsService {
             &config
         )?;
         
-        // 3. Store group state in LMDB
-        self.store.store_mls_group_state(&result.group_state).await?;
-        
-        // 4. Store group metadata for recreation
-        self.store.store_group_metadata(
-            &result.group_state.group_id,
-            &config,
-            &self.keys.public_key(),
-        ).await?;
-        
-        // 5. Create and store group info event
+        // 3. Create and store group info event
         let group_info_event = self.sign_event(result.group_info_event).await?;
         self.store.store_event(group_info_event).await?;
         
-        // 6. Return the result (without the consumed group_info_event)
+        // 4. Persist MemoryStorage after creating group
+        self.persist_memory_storage().await?;
+        
+        // 7. Return the result (without the consumed group_info_event)
         Ok(GroupCreationResult {
             group_state: result.group_state,
             welcome_messages: result.welcome_messages,
@@ -180,11 +172,16 @@ impl MlsService {
         group_id: &[u8],
         members: Vec<(PublicKey, Vec<u8>)> // (pubkey, serialized_key_package)
     ) -> Result<UpdateGroupResult> {
-        // Load current group state from storage
-        let group_state = self.store.get_mls_group_state(group_id).await?;
-        
-        // Get the signer key pair for this user - we'll need to store this or generate it
+        // Get the signer key pair for this user
         let kp_result = self.generate_key_package().await?;
+        
+        // Load group from OpenMLS storage and export its state
+        use openmls::prelude::*;
+        let group_id_obj = GroupId::from_slice(group_id);
+        let group = MlsGroup::load(self.mls.provider().storage(), &group_id_obj)
+            .map_err(|e| crate::DialogError::General(format!("Failed to load group: {:?}", e)))?
+            .ok_or_else(|| crate::DialogError::General("Group not found in storage".to_string()))?;
+        let group_state = self.mls.export_group_state(&group)?;
         
         // Add members using dialog_mls
         let result = self.mls.add_members(
@@ -193,17 +190,14 @@ impl MlsService {
             members
         )?;
         
-        // Store updated state
-        self.store.store_mls_group_state(&result.new_state).await?;
+        // Persist MemoryStorage after adding members
+        self.persist_memory_storage().await?;
         
         Ok(result)
     }
     
     /// Send a message to a group
     pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        // Ensure group exists in storage
-        self.ensure_group_exists(group_id).await?;
-        
         // Get signer key pair for this user
         let kp_result = self.generate_key_package().await?;
         
@@ -224,6 +218,9 @@ impl MlsService {
         // Store event
         self.store.store_event(encrypted_event.clone()).await?;
         
+        // Persist MemoryStorage after sending message
+        self.persist_memory_storage().await?;
+        
         Ok(encrypted_event.id)
     }
     
@@ -233,19 +230,16 @@ impl MlsService {
         group_id: &[u8],
         ciphertext: &[u8]
     ) -> Result<DecryptionResult> {
-        // Load current group state
-        let group_state = self.store.get_mls_group_state(group_id).await?;
-        
         // Decrypt message using dialog_mls
         let result = self.mls.decrypt_message(
-            &group_state.serialized_group,
+            group_id,
             ciphertext
         )?;
         
-        // Update state if it changed
-        if let Some(new_state) = &result.updated_state {
-            self.store.store_mls_group_state(new_state).await?;
-        }
+        // State updates are automatically persisted in MemoryStorage
+        
+        // Persist MemoryStorage after decrypting message
+        self.persist_memory_storage().await?;
         
         Ok(result)
     }
@@ -260,34 +254,8 @@ impl MlsService {
         // that was previously generated and stored in the OpenMLS provider.
         debug_log!("Processing welcome message ({} bytes)", welcome.len());
         
-        // Before processing, ensure our key packages are available
-        // This is critical for CLI usage where each command creates a new process
-        let bundles = crate::mls_events_extended::load_user_key_packages(&self.store).await?;
-        debug_log!("Found {} key package bundles for user before processing welcome", bundles.len());
-        
-        // Log available hash refs for debugging
-        for bundle in &bundles {
-            debug_log!("  Available key package: hash={}", hex::encode(&bundle.hash_ref));
-            
-            // Check if this key package is accessible in OpenMLS storage
-            // First need to parse and get the hash reference from the key package
-            use openmls::prelude::*;
-            use openmls::prelude::tls_codec::Deserialize;
-            
-            if let Ok(key_package_in) = KeyPackageIn::tls_deserialize(&mut bundle.key_package.as_slice()) {
-                if let Ok(key_package) = key_package_in.validate(self.mls.provider().crypto(), ProtocolVersion::default()) {
-                    if let Ok(hash_ref) = key_package.hash_ref(self.mls.provider().crypto()) {
-                        match self.mls.provider().storage().key_package::<_, openmls::prelude::KeyPackageBundle>(&hash_ref) {
-                            Ok(Some(_)) => debug_log!("    ✓ Key package IS accessible in OpenMLS storage"),
-                            Ok(None) => {
-                                debug_log!("    ✗ Key package NOT found in OpenMLS storage!");
-                            },
-                            Err(e) => debug_log!("    ✗ Error checking key package: {:?}", e),
-                        }
-                    }
-                }
-            }
-        }
+        // Key packages are now automatically available from MemoryStorage
+        debug_log!("Processing welcome message with restored MemoryStorage");
         
         let result = match self.mls.process_welcome(welcome) {
             Ok(result) => result,
@@ -314,27 +282,21 @@ impl MlsService {
             }
         };
         
-        // Store the new group state
-        self.store.store_mls_group_state(&result.group_state).await?;
+        // Persist MemoryStorage after processing welcome
+        self.persist_memory_storage().await?;
         
         Ok(result)
     }
     
     /// Get the group metadata
     pub async fn get_group_metadata(&self, group_id: &[u8]) -> Result<dialog_mls::extension::NostrGroupDataExtension> {
-        // Ensure group exists in storage
-        self.ensure_group_exists(group_id).await?;
-        
-        // Now we can get metadata from the in-memory group
+        // Get metadata directly from the group
         self.mls.get_group_metadata(group_id).map_err(Into::into)
     }
     
     /// Get the group members
     pub async fn get_group_members(&self, group_id: &[u8]) -> Result<Vec<(PublicKey, openmls::prelude::LeafNodeIndex)>> {
-        // Ensure group exists in storage
-        self.ensure_group_exists(group_id).await?;
-        
-        // Now we can get members from the in-memory group
+        // Get members directly from the group
         self.mls.get_group_members(group_id).map_err(Into::into)
     }
     
@@ -342,7 +304,7 @@ impl MlsService {
     pub async fn list_groups(&self) -> Result<Vec<Vec<u8>>> {
         // Get groups from LMDB, not from MemoryStorage
         // This ensures we see groups across CLI sessions
-        self.store.list_mls_groups().await.map_err(Into::into)
+        self.store.get_all_groups().await.map_err(Into::into)
     }
     
     /// Create a NIP-17 private message event

@@ -7,26 +7,6 @@ use nostr::{EventBuilder, Event, Kind, Tag, Keys, PublicKey};
 use serde::{Serialize, Deserialize};
 use crate::{Result, DialogError};
 
-/// Complete key package bundle including all cryptographic material
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MlsKeyPackageBundleEvent {
-    /// The serialized key package (public part)
-    pub key_package: Vec<u8>,
-    /// The hash reference of this key package
-    pub hash_ref: Vec<u8>,
-    /// The signature keypair used to sign this key package
-    pub signature_keypair: Vec<u8>,
-    /// The encryption keypair if any
-    pub encryption_keypair: Option<Vec<u8>>,
-    /// The OpenMLS internal reference
-    pub openmls_ref: Vec<u8>,
-    /// Expiry timestamp
-    pub expiry: nostr::Timestamp,
-    /// Creation timestamp
-    pub created_at: nostr::Timestamp,
-    /// Any additional metadata
-    pub metadata: serde_json::Value,
-}
 
 /// Extended group state including all MLS group data
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,41 +47,9 @@ pub struct MlsProviderStateEvent {
 }
 
 // Custom event kinds for extended storage
-pub const KIND_MLS_KEY_PACKAGE_BUNDLE: Kind = Kind::Custom(30001);
 pub const KIND_MLS_GROUP_STATE_EXTENDED: Kind = Kind::Custom(30002);
 pub const KIND_MLS_PROVIDER_STATE: Kind = Kind::Custom(30003);
 
-impl MlsKeyPackageBundleEvent {
-    /// Convert to a Nostr event
-    pub fn to_event(&self, keys: &Keys) -> Result<Event> {
-        use nostr::base64::Engine;
-        let content = nostr::base64::engine::general_purpose::STANDARD.encode(
-            serde_json::to_vec(self).map_err(|e| DialogError::Serialization(e.to_string()))?
-        );
-        
-        let event = EventBuilder::new(KIND_MLS_KEY_PACKAGE_BUNDLE, content)
-            // CRITICAL: Add unique 'd' tag to prevent addressable event replacement
-            .tag(Tag::custom(nostr::TagKind::d(), vec![hex::encode(&self.hash_ref)]))
-            .tag(Tag::custom(nostr::TagKind::Custom("mls_type".into()), vec!["key_package_bundle".to_string()]))
-            .tag(Tag::custom(nostr::TagKind::Custom("hash_ref".into()), vec![hex::encode(&self.hash_ref)]))
-            .tag(Tag::custom(nostr::TagKind::Custom("expires".into()), vec![self.expiry.to_string()]))
-            .tag(Tag::custom(nostr::TagKind::Custom("created".into()), vec![self.created_at.to_string()]))
-            .sign_with_keys(keys)
-            .map_err(|e| DialogError::General(format!("Failed to sign event: {}", e)))?;
-            
-        Ok(event)
-    }
-    
-    /// Parse from a Nostr event
-    pub fn from_event(event: &Event) -> Result<Self> {
-        use nostr::base64::Engine;
-        let data = nostr::base64::engine::general_purpose::STANDARD.decode(&event.content)
-            .map_err(|e| DialogError::General(format!("Failed to decode base64: {}", e)))?;
-        let bundle: Self = serde_json::from_slice(&data)
-            .map_err(|e| DialogError::Serialization(e.to_string()))?;
-        Ok(bundle)
-    }
-}
 
 impl MlsGroupStateExtendedEvent {
     /// Convert to a Nostr event
@@ -171,58 +119,3 @@ impl MlsProviderStateEvent {
     }
 }
 
-/// Helper to store all key package data when generating
-pub async fn store_complete_key_package(
-    store: &crate::UnifiedEventStore,
-    key_package: &[u8],
-    hash_ref: &[u8],
-    signature_keypair: &openmls_basic_credential::SignatureKeyPair,
-    expiry: nostr::Timestamp,
-) -> Result<()> {
-    // Create the extended bundle
-    let bundle = MlsKeyPackageBundleEvent {
-        key_package: key_package.to_vec(),
-        hash_ref: hash_ref.to_vec(),
-        signature_keypair: serde_json::to_vec(signature_keypair)
-            .map_err(|e| DialogError::Serialization(e.to_string()))?,
-        encryption_keypair: None, // Add if needed
-        openmls_ref: hash_ref.to_vec(), // Use hash_ref as OpenMLS reference
-        expiry,
-        created_at: nostr::Timestamp::now(),
-        metadata: serde_json::json!({
-            "version": "1.0",
-            "stored_by": "dialog_lib"
-        }),
-    };
-    
-    // Store as event
-    let event = bundle.to_event(store.keys())?;
-    store.store_event(event).await?;
-    
-    Ok(())
-}
-
-/// Helper to load all key packages for a user
-pub async fn load_user_key_packages(
-    store: &crate::UnifiedEventStore,
-) -> Result<Vec<MlsKeyPackageBundleEvent>> {
-    use nostr::Filter;
-    
-    let filter = Filter::new()
-        .kind(KIND_MLS_KEY_PACKAGE_BUNDLE)
-        .author(store.keys().public_key());
-        
-    let events = store.query_events(filter).await?;
-    
-    let mut bundles = Vec::new();
-    for event in events {
-        if let Ok(bundle) = MlsKeyPackageBundleEvent::from_event(&event) {
-            // Check if not expired
-            if bundle.expiry > nostr::Timestamp::now() {
-                bundles.push(bundle);
-            }
-        }
-    }
-    
-    Ok(bundles)
-}

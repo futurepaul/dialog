@@ -181,23 +181,34 @@ pub async fn add_members_to_group(
         println!("Fetching key package for {}...", pubkey.to_hex());
         
         // Create filter for key package events (Kind 443)
+        // CRITICAL FIX: Fetch multiple key packages and select the newest one
+        // This ensures we get a key package that Bob has in his current storage
         let filter = Filter::new()
             .kind(Kind::Custom(443))
             .author(*pubkey)
-            .limit(1);
+            .limit(20); // Get up to 20 most recent key packages
         
-        println!("  Using filter: Kind 443, Author: {}", pubkey.to_hex());
+        println!("  Using filter: Kind 443, Author: {}, Limit: 20", pubkey.to_hex());
         
         // Fetch events with timeout
         let timeout = std::time::Duration::from_secs(10);
         match storage.dialog_lib()?.client().fetch_events(filter, timeout).await {
             Ok(events) => {
-                println!("  Received {} events", events.len());
-                if let Some(event) = events.first() {
+                println!("  Received {} key package events", events.len());
+                
+                // CRITICAL FIX: Convert to vec and sort by timestamp to get the newest key package
+                // This ensures we use a key package that Bob has in his current storage
+                let mut events_vec: Vec<_> = events.into_iter().collect();
+                events_vec.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                
+                if let Some(newest_event) = events_vec.first() {
+                    println!("  Using newest key package from {}", newest_event.created_at);
+                    
                     // Extract key package data from event content
-                    match nostr::util::hex::decode(&event.content) {
+                    match nostr::util::hex::decode(&newest_event.content) {
                         Ok(key_package_bytes) => {
-                            println!("  ✓ Found key package for {}", pubkey.to_hex());
+                            println!("  ✓ Found key package for {} (created: {})", 
+                                pubkey.to_hex(), newest_event.created_at);
                             members_with_key_packages.push((*pubkey, key_package_bytes));
                         }
                         Err(e) => {

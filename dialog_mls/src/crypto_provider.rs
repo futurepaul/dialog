@@ -3,9 +3,7 @@
 use openmls_rust_crypto::RustCrypto;
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::storage::StorageProvider;
-use std::sync::Arc;
 
-use crate::lmdb_storage_provider::{LmdbBackend, LmdbStorageProvider};
 use crate::constants::DIALOG_STORAGE_VERSION;
 
 /// Dialog MLS crypto provider - generic over storage type
@@ -17,8 +15,6 @@ pub struct DialogMlsProvider<S: StorageProvider<DIALOG_STORAGE_VERSION>> {
 /// Type alias for the default MemoryStorage-based provider
 pub type MemoryDialogMlsProvider = DialogMlsProvider<MemoryStorage>;
 
-/// Type alias for LMDB-based provider
-pub type LmdbDialogMlsProvider<B> = DialogMlsProvider<LmdbStorageProvider<B>>;
 
 impl<S: StorageProvider<DIALOG_STORAGE_VERSION>> DialogMlsProvider<S> {
     /// Create a new DialogMlsProvider with custom storage
@@ -50,33 +46,34 @@ impl MemoryDialogMlsProvider {
     }
     
     /// Serialize the memory storage contents for persistence
-    /// This is a workaround for OpenMLS 0.6's storage pattern
+    /// Now that we have the persistence feature enabled, we can properly serialize!
     pub fn serialize_storage(&self) -> crate::Result<Vec<u8>> {
-        // Unfortunately, MemoryStorage doesn't provide direct access to its contents
-        // in OpenMLS 0.6. This is a limitation we need to work around.
-        // For now, return empty data and rely on the fact that groups
-        // need to be recreated each time.
-        Ok(vec![])
+        let mut buffer = Vec::new();
+        self.storage.serialize(&mut buffer)
+            .map_err(|e| crate::Error::SerializationError(e.to_string()))?;
+        Ok(buffer)
     }
     
     /// Restore memory storage contents from persistent data
-    pub fn restore_storage(&mut self, _data: &[u8]) -> crate::Result<()> {
-        // Unfortunately, MemoryStorage doesn't provide a way to restore contents
-        // in OpenMLS 0.6. This is why we get "Group not found in storage" errors.
-        // We need a different approach.
+    pub fn restore_storage(&mut self, data: &[u8]) -> crate::Result<()> {
+        use std::io::Cursor;
+        let mut cursor = Cursor::new(data);
+        
+        // deserialize is a static method that creates a new MemoryStorage
+        let restored_storage = MemoryStorage::deserialize(&mut cursor)
+            .map_err(|e| crate::Error::SerializationError(e.to_string()))?;
+        
+        // Replace our storage with the restored one
+        self.storage = restored_storage;
         Ok(())
+    }
+    
+    /// Get mutable reference to storage (needed for restore)
+    pub fn storage_mut(&mut self) -> &mut MemoryStorage {
+        &mut self.storage
     }
 }
 
-impl<B: LmdbBackend> LmdbDialogMlsProvider<B> {
-    /// Create a new DialogMlsProvider with LMDB storage
-    pub fn new_with_lmdb(backend: Arc<B>) -> Self {
-        Self {
-            crypto: RustCrypto::default(),
-            storage: LmdbStorageProvider::new(backend),
-        }
-    }
-}
 
 impl Default for MemoryDialogMlsProvider {
     fn default() -> Self {

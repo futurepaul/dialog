@@ -53,7 +53,7 @@ impl RelaySync {
                 Ok(()) => {
                     // Safe to sync
                     match self.client.send_event(&event).await {
-                        Ok(output) => {
+                        Ok(_output) => {
                             debug_log!("✓ Synced event {} (kind {})", event.id, event.kind);
                             self.store.backend().update_sync_metadata(
                                 &event.id,
@@ -82,8 +82,6 @@ impl RelaySync {
         }
         
         // Also check if any private events were accidentally included
-        let all_filter = Filter::new()
-            .author(self.store.keys().public_key());
         let all_events = self.store.backend().get_all_events()?;
         let private_events = all_events.into_iter()
             .filter(|e| e.pubkey == self.store.keys().public_key() && !event_kinds::is_syncable(e.kind))

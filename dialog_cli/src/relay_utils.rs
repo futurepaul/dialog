@@ -4,6 +4,7 @@ use nostr_sdk::prelude::*;
 use std::time::Duration;
 
 /// Subscribe to a filter and wait for events with a timeout
+#[allow(dead_code)]
 pub async fn subscribe_and_wait(
     client: &Client,
     filter: Filter,
@@ -30,6 +31,7 @@ pub async fn subscribe_and_wait(
 }
 
 /// Subscribe and wait for a single event (like a profile)
+#[allow(dead_code)]
 pub async fn subscribe_and_get_one(
     client: &Client,
     filter: Filter,
@@ -40,6 +42,7 @@ pub async fn subscribe_and_get_one(
 }
 
 /// More advanced version that can return early if we get the expected number of events
+#[allow(dead_code)]
 pub async fn subscribe_and_wait_for_count(
     client: &Client,
     filter: Filter,
@@ -83,6 +86,7 @@ pub async fn subscribe_and_wait_for_count(
 }
 
 /// Watch for events matching a filter with a callback
+#[allow(dead_code)]
 pub async fn watch_with_callback<F>(
     client: &Client,
     filter: Filter,
