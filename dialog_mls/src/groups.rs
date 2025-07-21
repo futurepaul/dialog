@@ -2,7 +2,7 @@
 
 use nostr::{PublicKey, RelayUrl};
 use openmls::prelude::*;
-// use openmls_traits::storage::StorageProvider;
+use openmls_traits::storage::StorageProvider;
 use openmls_basic_credential::SignatureKeyPair;
 use tls_codec::{Deserialize, Serialize};
 
@@ -61,6 +61,11 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         // Debug: Log credential info
         println!("DEBUG: Creating group with credential for identity: {:?}", creator_identity);
         println!("DEBUG: Signature key public: {} bytes", credential_with_key.signature_key.as_slice().len());
+        
+        // Debug: Let's validate our own credential before using it
+        println!("DEBUG: About to create MLS group with our credential");
+        println!("DEBUG: Creator credential: {:?}", credential_with_key.credential);
+        println!("DEBUG: Creator signature key length: {}", credential_with_key.signature_key.as_slice().len());
 
         // Create group creation config
         let mls_group_create_config = MlsGroupCreateConfig::builder()
@@ -112,17 +117,36 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         let mut group = self.load_group_from_state(&group_state.serialized_group)?;
 
         // Parse the key packages
+        println!("DEBUG: Parsing {} key packages for add_members", key_packages.len());
         let parsed_packages: Vec<KeyPackage> = key_packages
             .iter()
-            .map(|(_, data)| self.parse_key_package(data))
+            .enumerate()
+            .map(|(i, (pubkey, data))| {
+                println!("DEBUG: Parsing key package {} for pubkey: {:?}", i, pubkey);
+                let result = self.parse_key_package(data);
+                match &result {
+                    Ok(kp) => {
+                        println!("DEBUG: Successfully parsed key package {} with ciphersuite: {:?}", i, kp.ciphersuite());
+                        let hash_ref = kp.hash_ref(self.provider.crypto()).unwrap();
+                        println!("DEBUG: Key package {} hash_ref: {}", i, nostr::util::hex::encode(hash_ref.as_slice()));
+                    }
+                    Err(e) => println!("DEBUG: Failed to parse key package {}: {:?}", i, e),
+                }
+                result
+            })
             .collect::<Result<Vec<_>>>()?;
 
         // Add members and get commit and welcome
+        println!("DEBUG: About to call group.add_members with {} parsed packages", parsed_packages.len());
         let (commit, welcome_option, _group_info) = group.add_members(
             &self.provider,
             signer,
             &parsed_packages,
-        ).map_err(|e| Error::GenericStorageError(format!("Failed to add members: {:?}", e)))?;
+        ).map_err(|e| {
+            println!("DEBUG: group.add_members FAILED: {:?}", e);
+            Error::GenericStorageError(format!("Failed to add members: {:?}", e))
+        })?;
+        println!("DEBUG: group.add_members succeeded");
 
         // Process welcome messages
         // welcome_option is an MlsMessageOut which contains the welcome
@@ -184,7 +208,7 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         println!("DEBUG: Parsing welcome message - {} bytes", welcome_data.len());
         
         // Parse the MLS message
-        let welcome_message_in = MlsMessageIn::tls_deserialize(&mut welcome_data.as_ref())?;
+        let welcome_message_in = MlsMessageIn::tls_deserialize(&mut &welcome_data[..])?;
         println!("DEBUG: Successfully deserialized MLS message");
         
         // Extract the welcome from the message
@@ -196,11 +220,14 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             _ => return Err(Error::UnsupportedMessage("Not a welcome message".to_string())),
         };
         
-        // Debug: Show welcome secrets
+        // Debug: Show welcome secrets and more details
         println!("DEBUG: Welcome has {} secrets", welcome.secrets().len());
         for (i, secret) in welcome.secrets().iter().enumerate() {
             println!("DEBUG: Secret {}: hash_ref = {}", i, nostr::util::hex::encode(secret.new_member().as_slice()));
         }
+        
+        // Try to get more info about the welcome (using available public API)
+        println!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
         
         // Create MLS group join config
         let mls_group_config = MlsGroupJoinConfig::builder()
@@ -208,9 +235,44 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             .build();
         
         println!("DEBUG: Creating staged welcome...");
-        // Welcome is already a deserialized type, not raw bytes
+        println!("DEBUG: MLS group config: {:?}", mls_group_config);
+        println!("DEBUG: Provider storage has {} items", {
+            // Try to get some info about storage contents
+            "unknown" // We can't easily count without more complex introspection
+        });
         
-        // Create staged welcome
+        // Let's try to see what key packages are available in storage
+        println!("DEBUG: Checking provider crypto capabilities...");
+        let crypto = self.provider.crypto();
+        println!("DEBUG: Crypto provider type: {:?}", std::any::type_name_of_val(&crypto));
+        
+        // Try to check what's in storage for the expected key package
+        let storage = self.provider.storage();
+        for (i, secret) in welcome.secrets().iter().enumerate() {
+            let hash_ref = secret.new_member();
+            let hash_ref_hex = nostr::util::hex::encode(hash_ref.as_slice());
+            println!("DEBUG: Trying to find key package with hash_ref: {}", hash_ref_hex);
+            
+            // Try to read the key package from storage with explicit types
+            match storage.key_package::<openmls::ciphersuite::hash_ref::HashReference, openmls::key_packages::KeyPackageBundle>(&hash_ref) {
+                Ok(Some(key_package_bundle)) => {
+                    println!("DEBUG: Found key package bundle in storage for hash_ref: {}", hash_ref_hex);
+                    
+                    // Try to get the key package and check its properties
+                    let key_package = key_package_bundle.key_package();
+                    println!("DEBUG: Key package ciphersuite: {:?}", key_package.ciphersuite());
+                    println!("DEBUG: Key package found and accessible")
+                }
+                Ok(None) => {
+                    println!("DEBUG: No key package found in storage for hash_ref: {}", hash_ref_hex);
+                }
+                Err(e) => {
+                    println!("DEBUG: Error reading key package from storage: {:?}", e);
+                }
+            }
+        }
+        
+        // Create staged welcome with detailed error logging
         let staged_welcome = StagedWelcome::new_from_welcome(
             &self.provider,
             &mls_group_config,
@@ -218,6 +280,20 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             None, // No ratchet tree
         ).map_err(|e| {
             println!("DEBUG: StagedWelcome creation failed with: {:?}", e);
+            println!("DEBUG: Error kind: {}", std::any::type_name_of_val(&e));
+            
+            // Try to extract more specific error info
+            let error_string = format!("{:?}", e);
+            if error_string.contains("InvalidNodeSignature") {
+                println!("DEBUG: Found InvalidNodeSignature error in: {}", error_string);
+            }
+            if error_string.contains("TreeSync") {
+                println!("DEBUG: Found TreeSync error in: {}", error_string);
+            }
+            if error_string.contains("RatchetTree") {
+                println!("DEBUG: Found RatchetTree error in: {}", error_string);
+            }
+            
             Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e))
         })?;
         
@@ -425,7 +501,7 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         let mut group = self.load_group_from_state(group_state)?;
         
         // Parse the MLS message following vendor pattern
-        let message_in = MlsMessageIn::tls_deserialize(&mut ciphertext.as_ref())?;
+        let message_in = MlsMessageIn::tls_deserialize(&mut &ciphertext[..])?;
         
         // Convert to protocol message based on message type
         let protocol_message = match message_in.extract() {

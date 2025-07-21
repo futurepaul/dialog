@@ -279,8 +279,9 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> Dialo
         identity: &PublicKey,
         signature_keypair: &SignatureKeyPair,
     ) -> Result<CredentialWithKey> {
-        // Create a basic credential with the Nostr public key as identity
-        let credential = BasicCredential::new(identity.to_bytes().to_vec());
+        // Create a basic credential with the Nostr public key as identity - same pattern as working nostr-mls
+        let public_key_hex: String = identity.to_hex();
+        let credential = BasicCredential::new(public_key_hex.into());
         
         // Convert to CredentialWithKey
         Ok(CredentialWithKey {

@@ -119,18 +119,6 @@ impl MlsService {
         Ok(kp_result)
     }
     
-    /// Check if a group exists in storage
-    async fn ensure_group_exists(&self, group_id: &[u8]) -> Result<()> {
-        // With LMDB storage, groups persist automatically
-        if self.mls.has_group_in_storage(group_id) {
-            return Ok(());
-        }
-        
-        Err(crate::DialogError::UnifiedStore(crate::unified_store::UnifiedStoreError::Database(format!(
-            "Group {} not found in storage",
-            hex::encode(group_id)
-        ))))
-    }
 
     /// Create a new MLS group
     pub async fn create_group(&self, config: NostrGroupConfigData) -> Result<GroupCreationResult> {

@@ -82,7 +82,7 @@ impl<'a> StorageInspector<'a> {
     }
 
     /// Print MLS-specific storage summary
-    pub fn print_mls_summary(&self, filter: Option<&StorageFilter>) -> Result<()> {
+    pub fn print_mls_summary(&self, _filter: Option<&StorageFilter>) -> Result<()> {
         println!("\n## MLS Storage");
         println!("----------------");
 
@@ -208,25 +208,4 @@ fn kind_description(kind: &Kind) -> &'static str {
     }
 }
 
-/// Extract the type from an OpenMLS storage key
-fn extract_openmls_key_type(key: &[u8]) -> String {
-    // OpenMLS keys often start with a string label
-    if let Ok(s) = std::str::from_utf8(key) {
-        // Take the first part before any separator
-        s.split('\0').next().unwrap_or("binary").to_string()
-    } else {
-        // Try to identify by patterns in binary data
-        if key.starts_with(b"KeyPackage") {
-            "KeyPackage".to_string()
-        } else if key.starts_with(b"MlsGroup") {
-            "MlsGroup".to_string()
-        } else if key.starts_with(b"EncryptionKeyPair") {
-            "EncryptionKeyPair".to_string()
-        } else if key.starts_with(b"SignatureKeyPair") {
-            "SignatureKeyPair".to_string()
-        } else {
-            format!("Binary({}bytes)", key.len())
-        }
-    }
-}
 

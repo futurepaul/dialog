@@ -289,43 +289,42 @@ impl From<MemoryStorageError> for Error {
 
 impl From<NewGroupError<MemoryStorageError>> for Error {
     fn from(_e: NewGroupError<MemoryStorageError>) -> Self {
-        // For now, just wrap all NewGroupError as generic OpenMLS errors
-        Self::UnexpectedExtensionType
+        Self::GenericStorageError("Error during group creation".to_string())
     }
 }
+
 
 impl From<AddMembersError<MemoryStorageError>> for Error {
     fn from(_e: AddMembersError<MemoryStorageError>) -> Self {
-        // For now, just wrap all AddMembersError as generic OpenMLS errors
-        Self::UnexpectedExtensionType
+        Self::GenericStorageError("Error adding members to group".to_string())
     }
 }
+
 
 impl From<MergePendingCommitError<MemoryStorageError>> for Error {
     fn from(_e: MergePendingCommitError<MemoryStorageError>) -> Self {
-        // For now, just wrap all MergePendingCommitError as generic OpenMLS errors
-        Self::UnexpectedExtensionType
+        Self::GenericStorageError("Error merging pending commit".to_string())
     }
 }
+
 
 impl From<SelfUpdateError<MemoryStorageError>> for Error {
     fn from(_e: SelfUpdateError<MemoryStorageError>) -> Self {
-        // For now, just wrap all SelfUpdateError as generic OpenMLS errors
-        Self::UnexpectedExtensionType
+        Self::GenericStorageError("Error during self update".to_string())
     }
 }
+
 
 impl From<WelcomeError<MemoryStorageError>> for Error {
     fn from(_e: WelcomeError<MemoryStorageError>) -> Self {
-        // For now, just wrap all WelcomeError as generic OpenMLS errors
-        Self::UnexpectedExtensionType
+        Self::GenericStorageError("Error processing welcome message".to_string())
     }
 }
 
+
 impl From<RemoveMembersError<MemoryStorageError>> for Error {
     fn from(_e: RemoveMembersError<MemoryStorageError>) -> Self {
-        // For now, just wrap all RemoveMembersError as generic OpenMLS errors
-        Self::UnexpectedExtensionType
+        Self::GenericStorageError("Error removing members from group".to_string())
     }
 }
 

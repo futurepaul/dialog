@@ -31,12 +31,13 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     ///
     /// A KeyPackageResult containing the serialized key package, signature keypair, and parsed key package
     pub fn generate_key_package(&self, identity: &PublicKey) -> Result<KeyPackageResult> {
-        // Create credential with Nostr pubkey
-        let credential = BasicCredential::new(identity.to_bytes().to_vec());
+        // Create credential with Nostr pubkey - using same pattern as working nostr-mls
+        let public_key_hex: String = identity.to_hex();
+        let credential = BasicCredential::new(public_key_hex.into());
         
         // Debug: Log credential creation
         println!("DEBUG: Creating key package credential for identity: {:?}", identity);
-        println!("DEBUG: Identity bytes: {:?}", identity.to_bytes());
+        println!("DEBUG: Identity hex string: {}", identity.to_string());
 
         // Generate signature keypair for this key package
         let signature_keypair = SignatureKeyPair::new(self.ciphersuite.signature_algorithm())?;
@@ -91,7 +92,7 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     /// The validated KeyPackage
     pub fn parse_key_package(&self, data: &[u8]) -> Result<KeyPackage> {
         // Deserialize the key package
-        let key_package_in = KeyPackageIn::tls_deserialize(&mut data.as_ref()).map_err(|e| Error::Tls(e))?;
+        let key_package_in = KeyPackageIn::tls_deserialize(&mut &data[..]).map_err(|e| Error::Tls(e))?;
 
         // Validate the key package
         let key_package = key_package_in.validate(self.provider.crypto(), ProtocolVersion::Mls10)?;
