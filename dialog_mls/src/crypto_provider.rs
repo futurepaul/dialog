@@ -47,17 +47,6 @@ impl MemoryDialogMlsProvider {
     
     /// Serialize storage contents for persistence
     /// This serializes the entire MemoryStorage to allow full state recovery
-    #[cfg(feature = "test-utils")]
-    pub fn serialize_storage(&self) -> crate::Result<Vec<u8>> {
-        let mut serialized = Vec::new();
-        self.storage.serialize(&mut serialized)
-            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to serialize storage: {}", e)))?;
-        Ok(serialized)
-    }
-    
-    /// Serialize storage contents for persistence
-    /// This serializes the entire MemoryStorage to allow full state recovery
-    #[cfg(not(feature = "test-utils"))]
     pub fn serialize_storage(&self) -> crate::Result<Vec<u8>> {
         let mut serialized = Vec::new();
         self.storage.serialize(&mut serialized)
@@ -67,29 +56,13 @@ impl MemoryDialogMlsProvider {
     
     /// Restore storage contents from persistent data
     /// This deserializes the entire MemoryStorage state
-    #[cfg(feature = "test-utils")]
     pub fn restore_storage(&mut self, data: &[u8]) -> crate::Result<()> {
         if data.is_empty() {
             // Empty data means fresh start
             return Ok(());
         }
         
-        let new_storage = MemoryStorage::deserialize(&mut std::io::Cursor::new(data))
-            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to deserialize storage: {}", e)))?;
-        self.storage = new_storage;
-        Ok(())
-    }
-    
-    /// Restore storage contents from persistent data
-    /// This deserializes the entire MemoryStorage state
-    #[cfg(not(feature = "test-utils"))]
-    pub fn restore_storage(&mut self, data: &[u8]) -> crate::Result<()> {
-        if data.is_empty() {
-            // Empty data means fresh start
-            return Ok(());
-        }
-        
-        let new_storage = MemoryStorage::deserialize(&mut std::io::Cursor::new(data))
+        let new_storage = openmls_memory_storage::MemoryStorage::deserialize(&mut std::io::Cursor::new(data))
             .map_err(|e| crate::Error::GenericStorageError(format!("Failed to deserialize storage: {}", e)))?;
         self.storage = new_storage;
         Ok(())

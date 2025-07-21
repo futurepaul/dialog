@@ -383,8 +383,12 @@ pub async fn list_pending_invites(storage: &mut CliStorage) -> Result<(), CliErr
 }
 
 pub async fn accept_invite(storage: &mut CliStorage, group_id: &str) -> Result<(), CliError> {
+    println!("🎯 GROUP: accept_invite called for group: {}", group_id);
+    
     // Ensure we have an active connection
+    println!("🔌 GROUP: Ensuring relay connection...");
     storage.ensure_connected().await?;
+    println!("✅ GROUP: Relay connection established");
     
     println!("Accepting invite for group: {}", group_id);
     
@@ -392,9 +396,12 @@ pub async fn accept_invite(storage: &mut CliStorage, group_id: &str) -> Result<(
     // This ensures we use the same MLS instance that created the key packages
     
     // First populate the cache by listing invites
+    println!("📝 GROUP: Populating invite cache...");
     storage.dialog_lib()?.list_pending_invites().await?;
+    println!("✅ GROUP: Invite cache populated");
     
     // Use dialog_lib's accept_invite function
+    println!("🎭 GROUP: Processing accept_invite via DialogLib...");
     match storage.dialog_lib()?.accept_invite(group_id).await {
         Ok(_) => {
             println!("✓ Successfully accepted invite!");

@@ -604,8 +604,12 @@ impl DialogLib {
     
     /// Accept a group invite
     pub async fn accept_invite(&self, group_id: &str) -> Result<()> {
+        debug_log!("🎭 DIALOGLIB: accept_invite called for group: {}", group_id);
+        
         // Find the invite in our cache
         let invites = self.pending_invites.read().await;
+        debug_log!("🔍 DIALOGLIB: Looking for invite in {} cached invites", invites.len());
+        
         let group_id_bytes = hex::decode(group_id)
             .map_err(|e| DialogError::General(format!("Invalid group ID hex: {}", e)))?;
         
@@ -613,8 +617,12 @@ impl DialogLib {
             .find(|i| i.group_id == group_id_bytes)
             .ok_or_else(|| DialogError::General("Invite not found".into()))?;
         
+        debug_log!("✅ DIALOGLIB: Found invite - welcome data: {} bytes", invite.welcome_data.len());
+        
         // Process the welcome message
+        debug_log!("🎁 DIALOGLIB: Processing welcome message via MlsService...");
         let _join_result = self.mls_service.process_welcome(&invite.welcome_data).await?;
+        debug_log!("✅ DIALOGLIB: Welcome processing completed successfully");
         
         // Remove the invite from pending
         drop(invites);

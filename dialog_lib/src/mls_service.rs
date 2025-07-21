@@ -240,15 +240,21 @@ impl MlsService {
         // Process the welcome using dialog_mls
         // The welcome message contains a reference to a specific key package
         // that was previously generated and stored in the OpenMLS provider.
-        debug_log!("Processing welcome message ({} bytes)", welcome.len());
+        debug_log!("🎁 MLSSERVICE: process_welcome called - {} bytes", welcome.len());
         
-        // Key packages are now automatically available from MemoryStorage
-        debug_log!("Processing welcome message with restored MemoryStorage");
+        // Log current storage state
+        let identity = self.keys.public_key().to_string();
+        debug_log!("👤 MLSSERVICE: Processing for identity: {}", identity);
+        debug_log!("🧠 MLSSERVICE: Using restored MemoryStorage with key packages");
         
         let result = match self.mls.process_welcome(welcome) {
-            Ok(result) => result,
+            Ok(result) => {
+                debug_log!("✅ MLSSERVICE: Welcome processed successfully");
+                debug_log!("📊 MLSSERVICE: Joined group: {}", hex::encode(&result.group_state.group_id));
+                result
+            },
             Err(e) => {
-                debug_log!("Failed to process welcome: {:?}", e);
+                debug_log!("❌ MLSSERVICE: Welcome processing failed: {:?}", e);
                 // Check if it's a key package error and provide more context
                 if let dialog_mls::Error::GenericStorageError(ref msg) = e {
                     if msg.contains("NoMatchingKeyPackage") {

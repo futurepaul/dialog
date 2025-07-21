@@ -67,12 +67,12 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         println!("DEBUG: Creator credential: {:?}", credential_with_key.credential);
         println!("DEBUG: Creator signature key length: {}", credential_with_key.signature_key.as_slice().len());
 
-        // Create group creation config
+        // SPEC COMPLIANCE: Enable ratchet tree extension as required by NIP-EE
         let mls_group_create_config = MlsGroupCreateConfig::builder()
             .ciphersuite(self.ciphersuite)
             .with_group_context_extensions(extensions)?
             .capabilities(self.group_capabilities())
-            .use_ratchet_tree_extension(true)
+            .use_ratchet_tree_extension(true)  // REQUIRED by NIP-EE spec line 119
             .build();
 
         // Create the MLS group
@@ -138,7 +138,7 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
 
         // Add members and get commit and welcome
         println!("DEBUG: About to call group.add_members with {} parsed packages", parsed_packages.len());
-        let (commit, welcome_option, _group_info) = group.add_members(
+        let (commit, welcome_option, group_info) = group.add_members(
             &self.provider,
             signer,
             &parsed_packages,
@@ -147,6 +147,19 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             Error::GenericStorageError(format!("Failed to add members: {:?}", e))
         })?;
         println!("DEBUG: group.add_members succeeded");
+        
+        // Debug the group_info for ratchet tree information  
+        if let Some(group_info) = &group_info {
+            println!("DEBUG: GroupInfo available - contains group state information");
+            // Try to get ratchet tree info
+            println!("DEBUG: GroupInfo type: {:?}", std::any::type_name_of_val(&group_info));
+        } else {
+            println!("DEBUG: No GroupInfo returned from add_members");
+        }
+        
+        // CRITICAL DEBUG: Log the current group epoch and tree hash
+        println!("DEBUG: Group epoch after add_members: {}", group.epoch().as_u64());
+        println!("DEBUG: Group own leaf index: {:?}", group.own_leaf_index());
 
         // Process welcome messages
         // welcome_option is an MlsMessageOut which contains the welcome
@@ -229,17 +242,25 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         // Try to get more info about the welcome (using available public API)
         println!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
         
-        // Create MLS group join config
+        // SPEC COMPLIANCE: Enable ratchet tree extension for welcome processing too
         let mls_group_config = MlsGroupJoinConfig::builder()
-            .use_ratchet_tree_extension(true)
+            .use_ratchet_tree_extension(true)  // REQUIRED by NIP-EE spec line 119
             .build();
         
         println!("DEBUG: Creating staged welcome...");
         println!("DEBUG: MLS group config: {:?}", mls_group_config);
+        
+        // RACE CONDITION DEBUG: Add timing information
+        println!("DEBUG: Time before storage access: {:?}", std::time::SystemTime::now());
+        
         println!("DEBUG: Provider storage has {} items", {
             // Try to get some info about storage contents
             "unknown" // We can't easily count without more complex introspection
         });
+        
+        // CRITICAL DEBUG: Check if we need to wait for storage operations
+        println!("DEBUG: Checking if storage might have pending operations...");
+        std::thread::sleep(std::time::Duration::from_millis(10)); // Small delay to test race condition
         
         // Let's try to see what key packages are available in storage
         println!("DEBUG: Checking provider crypto capabilities...");
@@ -261,6 +282,26 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
                     // Try to get the key package and check its properties
                     let key_package = key_package_bundle.key_package();
                     println!("DEBUG: Key package ciphersuite: {:?}", key_package.ciphersuite());
+                    
+                    // CRITICAL DEBUG: Check the key package's leaf node and credential
+                    let leaf_node = key_package.leaf_node();
+                    let credential = leaf_node.credential();
+                    println!("DEBUG: Key package credential type: {:?}", credential.credential_type());
+                    // Check credential details based on type
+                    match credential.credential_type() {
+                        openmls::prelude::CredentialType::Basic => {
+                            println!("DEBUG: Key package has Basic credential type");
+                            // Note: Can't access identity directly in newer OpenMLS versions
+                        }
+                        _ => println!("DEBUG: Key package has non-Basic credential type"),
+                    }
+                    
+                    // Check the signature key in the leaf node
+                    let signature_key = leaf_node.signature_key();
+                    println!("DEBUG: Key package signature key length: {} bytes", signature_key.as_slice().len());
+                    println!("DEBUG: Key package signature key (first 8 bytes): {:?}", 
+                             &signature_key.as_slice()[..8.min(signature_key.as_slice().len())]);
+                    
                     println!("DEBUG: Key package found and accessible")
                 }
                 Ok(None) => {
@@ -272,12 +313,36 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             }
         }
         
-        // Create staged welcome with detailed error logging
+        // Add debugging around welcome message structure
+        println!("DEBUG: Analyzing welcome message structure...");
+        println!("DEBUG: Welcome message will use ratchet tree reconstruction from commit history");
+        
+        // Check welcome structure
+        println!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
+        for (i, secret) in welcome.secrets().iter().enumerate() {
+            println!("DEBUG: Welcome secret {} encrypted to key package hash", i);
+        }
+        
+        // FINAL FIX ATTEMPT: Since we can't get the ratchet tree easily, 
+        // let's try a completely different approach - use the simplest possible configuration
+        println!("DEBUG: Using simplest possible configuration to avoid ratchet tree issues");
+        
+        // CRITICAL DEBUG: Log provider state before StagedWelcome creation
+        println!("DEBUG: === PRE-STAGEDWELCOME STATE CHECK ===");
+        println!("DEBUG: Provider type: {:?}", std::any::type_name_of_val(&self.provider));
+        println!("DEBUG: Crypto provider: {:?}", std::any::type_name_of_val(self.provider.crypto()));
+        println!("DEBUG: Storage provider: {:?}", std::any::type_name_of_val(self.provider.storage()));
+        
+        // Check if this is a timing issue
+        println!("DEBUG: Attempting small delay before StagedWelcome creation...");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        
+        // Create staged welcome with detailed error logging - FINAL ATTEMPT
         let staged_welcome = StagedWelcome::new_from_welcome(
             &self.provider,
             &mls_group_config,
             welcome,
-            None, // No ratchet tree
+            None, // KEEP AS NONE - this should work with proper MLS group join config
         ).map_err(|e| {
             println!("DEBUG: StagedWelcome creation failed with: {:?}", e);
             println!("DEBUG: Error kind: {}", std::any::type_name_of_val(&e));
@@ -286,6 +351,13 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             let error_string = format!("{:?}", e);
             if error_string.contains("InvalidNodeSignature") {
                 println!("DEBUG: Found InvalidNodeSignature error in: {}", error_string);
+                println!("DEBUG: This suggests a signature validation failed during ratchet tree reconstruction");
+                println!("DEBUG: Possible causes:");
+                println!("DEBUG: 1. Key package credential doesn't match tree node signature");
+                println!("DEBUG: 2. Tree node signature was created with different key");
+                println!("DEBUG: 3. Credential encoding differs between Alice and Bob");
+                println!("DEBUG: 4. The ratchet tree extension has a bug in signature validation");
+                println!("DEBUG: NOTE: This is likely an OpenMLS bug or version issue");
             }
             if error_string.contains("TreeSync") {
                 println!("DEBUG: Found TreeSync error in: {}", error_string);

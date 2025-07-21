@@ -33,11 +33,21 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     pub fn generate_key_package(&self, identity: &PublicKey) -> Result<KeyPackageResult> {
         // Create credential with Nostr pubkey - using same pattern as working nostr-mls
         let public_key_hex: String = identity.to_hex();
-        let credential = BasicCredential::new(public_key_hex.into());
+        let credential = BasicCredential::new(public_key_hex.clone().into());
         
         // Debug: Log credential creation
         println!("DEBUG: Creating key package credential for identity: {:?}", identity);
-        println!("DEBUG: Identity hex string: {}", identity.to_string());
+        println!("DEBUG: Identity hex string: {}", public_key_hex);
+        println!("DEBUG: Identity byte length: {}", public_key_hex.len());
+        println!("DEBUG: Identity bytes: {:?}", public_key_hex.as_bytes());
+        println!("DEBUG: Created credential identity bytes: {:?}", credential.identity());
+        println!("DEBUG: Created credential identity string: {:?}", 
+                 String::from_utf8_lossy(credential.identity()));
+        
+        // Check if the credential we created is consistent
+        let credential_check = BasicCredential::new(public_key_hex.clone().into());
+        println!("DEBUG: Credential consistency check: {}", 
+                 credential.identity() == credential_check.identity());
 
         // Generate signature keypair for this key package
         let signature_keypair = SignatureKeyPair::new(self.ciphersuite.signature_algorithm())?;
@@ -68,8 +78,23 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         // The builder() method creates the bundle but doesn't automatically store it
         // We need to explicitly store it so it's available for welcome message processing
         let hash_ref = key_package.hash_ref(self.provider.crypto())?;
+        
+        // RACE CONDITION DEBUG: Log storage write timing
+        println!("DEBUG: About to write key package to storage with hash_ref: {}", nostr::util::hex::encode(hash_ref.as_slice()));
+        println!("DEBUG: Time before write: {:?}", std::time::SystemTime::now());
+        
         self.provider.storage().write_key_package(&hash_ref, &key_package_bundle)
             .map_err(|e| Error::GenericStorageError(format!("Failed to store key package bundle: {:?}", e)))?;
+            
+        println!("DEBUG: Key package written to storage successfully");
+        println!("DEBUG: Time after write: {:?}", std::time::SystemTime::now());
+        
+        // VERIFY: Immediately try to read it back
+        match self.provider.storage().key_package::<openmls::ciphersuite::hash_ref::HashReference, openmls::key_packages::KeyPackageBundle>(&hash_ref) {
+            Ok(Some(_)) => println!("DEBUG: ✅ Key package verified in storage immediately after write"),
+            Ok(None) => println!("DEBUG: ❌ WARNING: Key package NOT found immediately after write!"),
+            Err(e) => println!("DEBUG: ❌ ERROR reading key package after write: {:?}", e),
+        }
         
         // NOTE: The key package bundle is now explicitly stored in the OpenMLS provider
         // This ensures it's available for welcome message processing across sessions

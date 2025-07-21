@@ -923,8 +923,11 @@ async fn main() -> Result<(), CliError> {
         
         Some(("accept-invite", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
+            println!("🎯 CLI: Starting accept-invite for group: {}", group_id);
             let mut storage = create_storage(&sk_hex).await?;
-            group::accept_invite(&mut storage, group_id).await?
+            println!("🏗️ CLI: Storage initialized, proceeding with accept-invite");
+            group::accept_invite(&mut storage, group_id).await?;
+            println!("✅ CLI: Accept-invite completed successfully");
         }
         
         Some(("reject-invite", sub_matches)) => {

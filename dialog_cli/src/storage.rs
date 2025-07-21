@@ -143,6 +143,8 @@ impl CliStorage {
     /// * `Ok(usize)` - The number of connected relays
     /// * `Err(CliError)` - If connection fails or no relays could be connected
     pub async fn ensure_connected(&mut self) -> Result<usize, CliError> {
+        println!("🔌 STORAGE: ensure_connected called");
+        
         // First check if we have a dialog_lib instance
         let dialog_lib = self.dialog_lib.as_ref().ok_or_else(|| 
             CliError::General("Relay connection required for this operation. Use a command that connects to relay first.".to_string())
@@ -152,6 +154,11 @@ impl CliStorage {
         
         // Check current relay connections
         let relays = client.relays().await;
+        println!("📡 STORAGE: Current relays: {}", relays.len());
+        for (url, info) in &relays {
+            println!("  - {} (status: {:?})", url, info.status());
+        }
+        
         let connected_count = relays.iter()
             .filter(|(_, info)| matches!(info.status(), RelayStatus::Connected))
             .count();
