@@ -10,7 +10,7 @@ repository.workspace = true
 openmls = { path = "../openmls-fork/openmls", default-features = false }
 openmls_traits = { path = "../openmls-fork/traits", default-features = false }
 openmls_rust_crypto = { path = "../openmls-fork/openmls_rust_crypto", default-features = false }
-openmls_memory_storage = { path = "../openmls-fork/memory_storage", default-features = false, features = ["persistence", "test-utils"] }
+openmls_memory_storage = { path = "../openmls-fork/memory_storage", default-features = false, features = ["persistence"] }
 openmls_basic_credential = { path = "../openmls-fork/basic_credential", default-features = false }
 tls_codec = "0.4"
 nostr = { workspace = true }

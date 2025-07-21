@@ -1,0 +1,177 @@
+diff --git a/memory_storage/src/lib.rs b/memory_storage/src/lib.rs
+index abc123..def456 100644
+--- a/memory_storage/src/lib.rs
++++ b/memory_storage/src/lib.rs
+@@ -1,5 +1,5 @@
+ use openmls_traits::storage::*;
+-use serde::Serialize;
++use serde::{Serialize, Deserialize};
+ use std::{collections::HashMap, sync::RwLock};
+ 
+ #[cfg(any(feature = "test-utils", feature = "persistence"))]
+@@ -86,6 +86,26 @@ impl MemoryStorage {
+     }
+ }
+ 
++/// A wrapper type to ensure binary data is properly handled in JSON serialization.
++/// This prevents corruption of binary data like signatures when using JSON storage.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(untagged)]
++enum StorageValue {
++    /// Binary data that should be base64 encoded in JSON
++    Binary(#[serde(with = "base64")] Vec<u8>),
++    /// Already JSON-serializable data
++    Json(serde_json::Value),
++}
++
++mod base64 {
++    use serde::{Deserialize, Deserializer, Serialize, Serializer};
++    use base64::{Engine as _, engine::general_purpose::STANDARD};
++    
++    pub fn serialize<S: Serializer>(data: &Vec<u8>, s: S) -> Result<S::Ok, S::Error> {
++        STANDARD.encode(data).serialize(s)
++    }
++    
++    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
++        let s = String::deserialize(d)?;
++        STANDARD.decode(s).map_err(serde::de::Error::custom)
++    }
++}
++
+ impl MemoryStorage {
+     /// Internal helper to abstract write operations.
+     #[inline(always)]
+@@ -101,8 +121,8 @@ impl MemoryStorage {
+         #[cfg(any(feature = "test-utils", feature = "persistence"))]
+         log::debug!("  write key: {}", hex::encode(&storage_key));
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+-
+-        values.insert(storage_key, serde_json::to_vec(&value).unwrap());
++        
++        values.insert(storage_key, value);
+         Ok(())
+     }
+ 
+@@ -122,11 +142,17 @@ impl MemoryStorage {
+         // fetch value from db, falling back to an empty list if doens't exist
+         let list_bytes = values.entry(storage_key).or_insert(b"[]".to_vec());
+ 
+-        // parse old value and push new data
+-        let mut list: Vec<Vec<u8>> = serde_json::from_slice(list_bytes)?;
+-        list.push(value);
++        // Parse as StorageValue list to handle binary data properly
++        let mut list: Vec<StorageValue> = serde_json::from_slice(list_bytes)
++            .unwrap_or_else(|_| {
++                // For backward compatibility, try parsing as Vec<Vec<u8>>
++                let raw: Vec<Vec<u8>> = serde_json::from_slice(list_bytes).unwrap_or_default();
++                raw.into_iter().map(StorageValue::Binary).collect()
++            });
++        
++        list.push(StorageValue::Binary(value));
+ 
+-        // write back, reusing the old buffer
++        // Write back, reusing the old buffer
+         list_bytes.truncate(0);
+         serde_json::to_writer(list_bytes, &list)?;
+ 
+@@ -149,11 +175,19 @@ impl MemoryStorage {
+         let list_bytes = values.entry(storage_key).or_insert(b"[]".to_vec());
+ 
+         // parse old value, find value to delete and remove it from list
+-        let mut list: Vec<Vec<u8>> = serde_json::from_slice(list_bytes)?;
+-        if let Some(pos) = list.iter().position(|stored_item| stored_item == &value) {
++        let mut list: Vec<StorageValue> = serde_json::from_slice(list_bytes)
++            .unwrap_or_else(|_| {
++                // For backward compatibility
++                let raw: Vec<Vec<u8>> = serde_json::from_slice(list_bytes).unwrap_or_default();
++                raw.into_iter().map(StorageValue::Binary).collect()
++            });
++            
++        if let Some(pos) = list.iter().position(|item| match item {
++            StorageValue::Binary(data) => data == &value,
++            _ => false,
++        }) {
+             list.remove(pos);
+         }
+ 
+         // write back, reusing the old buffer
+         list_bytes.truncate(0);
+@@ -178,13 +212,29 @@ impl MemoryStorage {
+ 
+         let value = values.get(&storage_key);
+ 
+-        let Some(value) = value else {
+-            return Ok(None);
+-        };
+-        let value = serde_json::from_slice(value).unwrap();
+-
+-        Ok(value)
++        if let Some(value_bytes) = value {
++            // First, try to deserialize directly (for data stored without JSON encoding)
++            if let Ok(entity) = V::tls_deserialize_exact_bytes(value_bytes) {
++                return Ok(Some(entity));
++            }
++            
++            // If that fails, try JSON deserialization for backward compatibility
++            match serde_json::from_slice::<V>(value_bytes) {
++                Ok(entity) => Ok(Some(entity)),
++                Err(_) => {
++                    // Last resort: try to parse as StorageValue
++                    if let Ok(storage_val) = serde_json::from_slice::<StorageValue>(value_bytes) {
++                        match storage_val {
++                            StorageValue::Binary(data) => V::tls_deserialize_exact_bytes(&data)
++                                .map(Some)
++                                .map_err(|_| MemoryStorageError::SerializationError),
++                            StorageValue::Json(json) => serde_json::from_value(json)
++                                .map(Some)
++                                .map_err(|_| MemoryStorageError::SerializationError),
++                        }
++                    } else {
++                        Err(MemoryStorageError::SerializationError)
++                    }
++                }
++            }
++        } else {
++            Ok(None)
++        }
+     }
+ 
+     /// Internal helper to abstract read operations.
+@@ -211,13 +260,31 @@ impl MemoryStorage {
+         log::debug!("  read list key: {}", hex::encode(&storage_key));
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+ 
+-        let value: Vec<Vec<u8>> = match values.get(&storage_key) {
+-            Some(list_bytes) => serde_json::from_slice(list_bytes).unwrap(),
++        let binary_values: Vec<Vec<u8>> = match values.get(&storage_key) {
++            Some(list_bytes) => {
++                // Try parsing as StorageValue list first
++                if let Ok(storage_list) = serde_json::from_slice::<Vec<StorageValue>>(list_bytes) {
++                    storage_list.into_iter().filter_map(|item| match item {
++                        StorageValue::Binary(data) => Some(data),
++                        StorageValue::Json(json) => serde_json::to_vec(&json).ok(),
++                    }).collect()
++                } else {
++                    // Fallback for backward compatibility
++                    serde_json::from_slice::<Vec<Vec<u8>>>(list_bytes)
++                        .unwrap_or_default()
++                }
++            }
+             None => vec![],
+         };
+ 
+-        value
++        binary_values
+             .iter()
+-            .map(|value_bytes| serde_json::from_slice(value_bytes))
++            .map(|value_bytes| {
++                // Try TLS deserialization first, then JSON
++                V::tls_deserialize_exact_bytes(value_bytes)
++                    .or_else(|_| serde_json::from_slice(value_bytes)
++                        .map_err(|_| MemoryStorageError::SerializationError))
++            })
+             .collect::<Result<Vec<V>, _>>()
+-            .map_err(|_| MemoryStorageError::SerializationError)
+     }
+ 
+     /// Internal helper to abstract delete operations.

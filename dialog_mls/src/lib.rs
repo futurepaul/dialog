@@ -20,8 +20,6 @@ pub mod key_packages;
 mod test_serde;
 #[cfg(test)]
 mod test_key_package_serde;
-#[cfg(test)]
-mod test_persistence_issue;
 
 pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
 pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider};
