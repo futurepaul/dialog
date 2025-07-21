@@ -1,0 +1,285 @@
+diff --git a/openmls-fork/memory_storage/src/lib.rs b/openmls-fork/memory_storage/src/lib.rs
+index abc123..def456 100644
+--- a/openmls-fork/memory_storage/src/lib.rs
++++ b/openmls-fork/memory_storage/src/lib.rs
+@@ -98,11 +98,11 @@ impl MemoryStorage {
+         let storage_key = build_key_from_vec::<VERSION>(label, key.to_vec());
+ 
+         #[cfg(feature = "test-utils")]
+         log::debug!("  write key: {}", hex::encode(&storage_key));
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+ 
+-        values.insert(storage_key, value.to_vec());
++        values.insert(storage_key, value);
+         Ok(())
+     }
+ 
+     fn append<const VERSION: u16>(
+@@ -178,11 +178,14 @@ impl MemoryStorage {
+         let value = values.get(&storage_key);
+ 
+         if let Some(value) = value {
+-            serde_json::from_slice(value)
+-                .map_err(|_| MemoryStorageError::SerializationError)
+-                .map(|v| Some(v))
++            // Try to deserialize with bincode first, fall back to JSON for compatibility
++            bincode::deserialize(value)
++                .or_else(|_| serde_json::from_slice(value))
++                .map(Some)
++                .map_err(|_| MemoryStorageError::SerializationError)
+         } else {
+             Ok(None)
+         }
+     }
+ 
+@@ -204,11 +207,14 @@ impl MemoryStorage {
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+ 
+         let value: Vec<Vec<u8>> = match values.get(&storage_key) {
+-            Some(list_bytes) => serde_json::from_slice(list_bytes).unwrap(),
++            Some(list_bytes) => {
++                bincode::deserialize(list_bytes)
++                    .or_else(|_| serde_json::from_slice(list_bytes))
++                    .unwrap_or_default()
++            }
+             None => vec![],
+         };
+ 
+         value
+             .iter()
+-            .map(|value_bytes| serde_json::from_slice(value_bytes))
++            .map(|value_bytes| bincode::deserialize(value_bytes).or_else(|_| serde_json::from_slice(value_bytes)))
+             .collect::<Result<Vec<V>, _>>()
+             .map_err(|_| MemoryStorageError::SerializationError)
+     }
+@@ -289,7 +295,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+     ) -> Result<(), Self::Error> {
+         // write proposal to key (group_id, proposal_ref)
+         let key = serde_json::to_vec(&(group_id, proposal_ref))?;
+-        let value = serde_json::to_vec(proposal)?;
++        let value = bincode::serialize(proposal)?;
+         self.write::<CURRENT_VERSION>(QUEUED_PROPOSAL_LABEL, &key, value)?;
+ 
+         // update proposal list for group_id
+@@ -309,7 +315,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             TREE_LABEL,
+             &serde_json::to_vec(&group_id).unwrap(),
+-            serde_json::to_vec(&tree).unwrap(),
++            bincode::serialize(&tree).unwrap(),
+         )
+     }
+ 
+@@ -323,7 +329,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+     ) -> Result<(), Self::Error> {
+         let mut values = self.values.write().unwrap();
+         let key = build_key::<CURRENT_VERSION, &GroupId>(INTERIM_TRANSCRIPT_HASH_LABEL, group_id);
+-        let value = serde_json::to_vec(&interim_transcript_hash).unwrap();
++        let value = bincode::serialize(&interim_transcript_hash).unwrap();
+ 
+         values.insert(key, value);
+         Ok(())
+@@ -339,7 +345,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+     ) -> Result<(), Self::Error> {
+         let mut values = self.values.write().unwrap();
+         let key = build_key::<CURRENT_VERSION, &GroupId>(GROUP_CONTEXT_LABEL, group_id);
+-        let value = serde_json::to_vec(&group_context).unwrap();
++        let value = bincode::serialize(&group_context).unwrap();
+ 
+         values.insert(key, value);
+         Ok(())
+@@ -355,7 +361,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+     ) -> Result<(), Self::Error> {
+         let mut values = self.values.write().unwrap();
+         let key = build_key::<CURRENT_VERSION, &GroupId>(CONFIRMATION_TAG_LABEL, group_id);
+-        let value = serde_json::to_vec(&confirmation_tag).unwrap();
++        let value = bincode::serialize(&confirmation_tag).unwrap();
+ 
+         values.insert(key, value);
+         Ok(())
+@@ -372,7 +378,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         let mut values = self.values.write().unwrap();
+         let key =
+             build_key::<CURRENT_VERSION, &SignaturePublicKey>(SIGNATURE_KEY_PAIR_LABEL, public_key);
+-        let value = serde_json::to_vec(&signature_key_pair).unwrap();
++        let value = bincode::serialize(&signature_key_pair).unwrap();
+ 
+         values.insert(key, value);
+         Ok(())
+@@ -423,7 +429,10 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         let Some(value) = values.get(&key) else {
+             return Ok(None);
+         };
+-        let value = serde_json::from_slice(value).unwrap();
++        let value = bincode::deserialize(value)
++            .or_else(|_| serde_json::from_slice(value))
++            .map_err(|_| MemoryStorageError::SerializationError)?;
+ 
+         Ok(value)
+     }
+@@ -441,7 +450,10 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         let Some(value) = values.get(&key) else {
+             return Ok(None);
+         };
+-        let value = serde_json::from_slice(value).unwrap();
++        let value = bincode::deserialize(value)
++            .or_else(|_| serde_json::from_slice(value))
++            .map_err(|_| MemoryStorageError::SerializationError)?;
+ 
+         Ok(value)
+     }
+@@ -459,7 +471,10 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         let Some(value) = values.get(&key) else {
+             return Ok(None);
+         };
+-        let value = serde_json::from_slice(value).unwrap();
++        let value = bincode::deserialize(value)
++            .or_else(|_| serde_json::from_slice(value))
++            .map_err(|_| MemoryStorageError::SerializationError)?;
+ 
+         Ok(value)
+     }
+@@ -477,7 +492,10 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         let Some(value) = values.get(&key) else {
+             return Ok(None);
+         };
+-        let value = serde_json::from_slice(value).unwrap();
++        let value = bincode::deserialize(value)
++            .or_else(|_| serde_json::from_slice(value))
++            .map_err(|_| MemoryStorageError::SerializationError)?;
+ 
+         Ok(value)
+     }
+@@ -497,7 +515,10 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         let Some(value) = values.get(&key) else {
+             return Ok(None);
+         };
+-        let value = serde_json::from_slice(value).unwrap();
++        let value = bincode::deserialize(value)
++            .or_else(|_| serde_json::from_slice(value))
++            .map_err(|_| MemoryStorageError::SerializationError)?;
+ 
+         Ok(value)
+     }
+@@ -511,7 +532,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         key_package: &KeyPackage,
+     ) -> Result<(), Self::Error> {
+         let key = serde_json::to_vec(&hash_ref).unwrap();
+-        let value = serde_json::to_vec(&key_package).unwrap();
++        let value = bincode::serialize(&key_package).unwrap();
+ 
+         self.write::<CURRENT_VERSION>(KEY_PACKAGE_LABEL, &key, value)
+             .unwrap();
+@@ -530,7 +551,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             PSK_LABEL,
+             &serde_json::to_vec(&psk_id).unwrap(),
+-            serde_json::to_vec(&psk).unwrap(),
++            bincode::serialize(&psk).unwrap(),
+         )
+     }
+ 
+@@ -545,7 +566,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             ENCRYPTION_KEY_PAIR_LABEL,
+             &serde_json::to_vec(public_key).unwrap(),
+-            serde_json::to_vec(key_pair).unwrap(),
++            bincode::serialize(key_pair).unwrap(),
+         )
+     }
+ 
+@@ -637,7 +658,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             GROUP_STATE_LABEL,
+             &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(group_state)?,
++            bincode::serialize(group_state)?,
+         )
+     }
+ 
+@@ -669,7 +690,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             MESSAGE_SECRETS_LABEL,
+             &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(message_secrets)?,
++            bincode::serialize(message_secrets)?,
+         )
+     }
+ 
+@@ -701,7 +722,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             RESUMPTION_PSK_STORE_LABEL,
+             &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(resumption_psk_store)?,
++            bincode::serialize(resumption_psk_store)?,
+         )
+     }
+ 
+@@ -733,7 +754,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             OWN_LEAF_NODE_INDEX_LABEL,
+             &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(own_leaf_index)?,
++            bincode::serialize(own_leaf_index)?,
+         )
+     }
+ 
+@@ -765,7 +786,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         self.write::<CURRENT_VERSION>(
+             EPOCH_SECRETS_LABEL,
+             &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(group_epoch_secrets)?,
++            bincode::serialize(group_epoch_secrets)?,
+         )
+     }
+ 
+@@ -788,7 +809,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         key_pairs: &[HpkeKeyPair],
+     ) -> Result<(), Self::Error> {
+         let key = epoch_key_pairs_id(group_id, epoch, leaf_index)?;
+-        let value = serde_json::to_vec(key_pairs)?;
++        let value = bincode::serialize(key_pairs)?;
+         log::debug!("Writing encryption epoch key pairs");
+         #[cfg(feature = "test-utils")]
+         {
+@@ -822,7 +843,10 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         if let Some(value) = value {
+             #[cfg(feature = "test-utils")]
+             log::debug!("  value: {}", hex::encode(value));
+-            return Ok(serde_json::from_slice(value).unwrap());
++            return bincode::deserialize(value)
++                .or_else(|_| serde_json::from_slice(value))
++                .map_err(|_| MemoryStorageError::SerializationError);
+         }
+ 
+         Ok(vec![])
+@@ -885,7 +909,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         config: &MlsGroupJoinConfig,
+     ) -> Result<(), Self::Error> {
+         let key = serde_json::to_vec(group_id).unwrap();
+-        let value = serde_json::to_vec(config).unwrap();
++        let value = bincode::serialize(config).unwrap();
+ 
+         self.write::<CURRENT_VERSION>(JOIN_CONFIG_LABEL, &key, value)
+     }
+@@ -909,7 +933,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
+         leaf_node: &LeafNode,
+     ) -> Result<(), Self::Error> {
+         let key = serde_json::to_vec(group_id)?;
+-        let value = serde_json::to_vec(leaf_node)?;
++        let value = bincode::serialize(leaf_node)?;
+         self.append::<CURRENT_VERSION>(OWN_LEAF_NODES_LABEL, &key, value)
+     }
+ 
+@@ -1005,6 +1029,11 @@ fn epoch_key_pairs_id(
+ impl From<serde_json::Error> for MemoryStorageError {
+     fn from(_: serde_json::Error) -> Self {
+         Self::SerializationError
+     }
+ }
++
++impl From<bincode::Error> for MemoryStorageError {
++    fn from(_: bincode::Error) -> Self {
++        Self::SerializationError
++    }
++}

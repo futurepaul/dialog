@@ -1081,7 +1081,7 @@ impl App {
                 }
                 
                 self.add_message("Publishing key packages to relay...");
-                match self.dialog_lib.publish_key_packages().await {
+                match self.dialog_lib.publish_key_packages(10).await {
                     Ok(event_ids) => {
                         self.add_message_with_type(&format!("✅ Published {} key packages successfully!", event_ids.len()), MessageType::Success);
                         
@@ -1116,7 +1116,7 @@ impl App {
                 
                 // For now, we'll use the same publish_key_packages method
                 // In the future, this could delete old packages first
-                match self.dialog_lib.publish_key_packages().await {
+                match self.dialog_lib.publish_key_packages(10).await {
                     Ok(event_ids) => {
                         self.add_message_with_type(&format!("✅ Published {} fresh key packages!", event_ids.len()), MessageType::Success);
                         

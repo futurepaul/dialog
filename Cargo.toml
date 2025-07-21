@@ -2,6 +2,7 @@
 members = [
     "dialog_cli", "dialog_lib", "dialog_mls", "dialog_tui", "integration",
 ]
+exclude = ["openmls-fork"]
 resolver = "2"
 
 [workspace.package]

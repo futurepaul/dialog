@@ -7,11 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-openmls = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f", default-features = false }
-openmls_traits = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f", default-features = false }
-openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f", default-features = false }
-openmls_memory_storage = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f", default-features = false }
-openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f", default-features = false }
+openmls = { path = "../openmls-fork/openmls", default-features = false }
+openmls_traits = { path = "../openmls-fork/traits", default-features = false }
+openmls_rust_crypto = { path = "../openmls-fork/openmls_rust_crypto", default-features = false }
+openmls_memory_storage = { path = "../openmls-fork/memory_storage", default-features = false, features = ["persistence", "test-utils"] }
+openmls_basic_credential = { path = "../openmls-fork/basic_credential", default-features = false }
 tls_codec = "0.4"
 nostr = { workspace = true }
 nostr-sdk = { workspace = true }

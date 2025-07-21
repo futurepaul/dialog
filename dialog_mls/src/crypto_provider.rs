@@ -46,20 +46,52 @@ impl MemoryDialogMlsProvider {
     }
     
     /// Serialize storage contents for persistence
-    /// Since we match the working nostr-mls approach exactly (no persistence features),
-    /// we implement a minimal approach that doesn't interfere with OpenMLS internals
+    /// This serializes the entire MemoryStorage to allow full state recovery
+    #[cfg(feature = "test-utils")]
     pub fn serialize_storage(&self) -> crate::Result<Vec<u8>> {
-        // Return empty data - we'll rely on key package republishing
-        // This matches the working nostr-mls pattern where storage is always fresh
-        Ok(Vec::new())
+        let mut serialized = Vec::new();
+        self.storage.serialize(&mut serialized)
+            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to serialize storage: {}", e)))?;
+        Ok(serialized)
+    }
+    
+    /// Serialize storage contents for persistence
+    /// This serializes the entire MemoryStorage to allow full state recovery
+    #[cfg(not(feature = "test-utils"))]
+    pub fn serialize_storage(&self) -> crate::Result<Vec<u8>> {
+        let mut serialized = Vec::new();
+        self.storage.serialize(&mut serialized)
+            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to serialize storage: {}", e)))?;
+        Ok(serialized)
     }
     
     /// Restore storage contents from persistent data
-    /// Since we match the working nostr-mls approach exactly (no persistence features),
-    /// we always start with fresh storage and regenerate contents through MLS operations
-    pub fn restore_storage(&mut self, _data: &[u8]) -> crate::Result<()> {
-        // Always start fresh, just like the working nostr-mls implementation
-        // Key packages will be regenerated and republished as needed
+    /// This deserializes the entire MemoryStorage state
+    #[cfg(feature = "test-utils")]
+    pub fn restore_storage(&mut self, data: &[u8]) -> crate::Result<()> {
+        if data.is_empty() {
+            // Empty data means fresh start
+            return Ok(());
+        }
+        
+        let new_storage = MemoryStorage::deserialize(&mut std::io::Cursor::new(data))
+            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to deserialize storage: {}", e)))?;
+        self.storage = new_storage;
+        Ok(())
+    }
+    
+    /// Restore storage contents from persistent data
+    /// This deserializes the entire MemoryStorage state
+    #[cfg(not(feature = "test-utils"))]
+    pub fn restore_storage(&mut self, data: &[u8]) -> crate::Result<()> {
+        if data.is_empty() {
+            // Empty data means fresh start
+            return Ok(());
+        }
+        
+        let new_storage = MemoryStorage::deserialize(&mut std::io::Cursor::new(data))
+            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to deserialize storage: {}", e)))?;
+        self.storage = new_storage;
         Ok(())
     }
     

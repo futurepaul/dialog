@@ -16,6 +16,12 @@ pub mod error;
 pub mod extension;
 pub mod groups;
 pub mod key_packages;
+#[cfg(test)]
+mod test_serde;
+#[cfg(test)]
+mod test_key_package_serde;
+#[cfg(test)]
+mod test_persistence_issue;
 
 pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
 pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider};

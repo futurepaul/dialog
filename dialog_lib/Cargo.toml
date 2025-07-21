@@ -14,8 +14,8 @@ hex = "0.4.3"
 nostr.workspace = true
 dialog_mls.workspace = true
 nostr-sdk.workspace = true
-openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f" }
-openmls = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f" }
+openmls_basic_credential = { path = "../openmls-fork/basic_credential" }
+openmls = { path = "../openmls-fork/openmls" }
 rand = "0.9.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -23,7 +23,7 @@ tempfile = "3.14"
 thiserror.workspace = true
 tls_codec = "0.4.2"
 tokio = { workspace = true, features = ["full"] }
-openmls_traits = { git = "https://github.com/openmls/openmls", rev = "4cc0f594b11262083ad9827b3b2033052c6ef99f" }
+openmls_traits = { path = "../openmls-fork/traits" }
 
 [dev-dependencies]
 tempfile = "3.14"

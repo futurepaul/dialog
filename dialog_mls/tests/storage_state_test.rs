@@ -3,10 +3,8 @@
 //! These tests are designed to catch subtle storage state issues that could
 //! lead to InvalidNodeSignature errors during welcome processing.
 
-use dialog_mls::{DialogMls, NostrGroupConfigData, LmdbDialogMls, MemoryDialogMls};
-use dialog_mls::constants::DEFAULT_CIPHERSUITE;
+use dialog_mls::{DialogMls, NostrGroupConfigData, MemoryDialogMls};
 use nostr::Keys;
-use tempfile::TempDir;
 
 /// Test that key packages stored and retrieved from different MLS instances
 /// maintain their signature integrity (using memory storage for simplicity)

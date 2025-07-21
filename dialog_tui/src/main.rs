@@ -179,7 +179,7 @@ async fn main() -> Result<()> {
                 } else {
                     app.add_message("🔐 Publishing key packages...");
                 }
-                match app.dialog_lib.publish_key_packages().await {
+                match app.dialog_lib.publish_key_packages(10).await {
                     Ok(event_ids) => {
                         app.add_message(&format!("✅ Published {} key packages", event_ids.len()));
                         
