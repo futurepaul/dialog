@@ -354,13 +354,29 @@ impl DialogLib {
     
     /// Send a message to a conversation
     pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<()> {
+        debug_log!("DialogLib send_message called for group {}", hex::encode(group_id));
+        
         // Send MLS message
-        let _event_id = self.mls_service.send_message(group_id, content).await?;
+        let event_id = self.mls_service.send_message(group_id, content).await?;
+        debug_log!("MLS service created event with ID: {}", event_id);
         
         // Publish to relay if connected
-        if *self.connection_status.read().await == ConnectionStatus::Connected {
-            // The MLS service already creates the event, we just need to ensure it's sent
-            // Events are automatically sent when using send_message
+        let connection_status = *self.connection_status.read().await;
+        debug_log!("Connection status: {:?}", connection_status);
+        
+        if connection_status == ConnectionStatus::Connected {
+            // Get the event from storage and send it to the relay
+            debug_log!("Attempting to fetch event {} from storage", event_id);
+            if let Some(event) = self.store.get_event(event_id).await? {
+                debug_log!("Publishing message event {} to relay (kind: {})", event_id, event.kind);
+                self.client.send_event(&event).await
+                    .map_err(|e| DialogError::General(format!("Failed to publish message: {}", e)))?;
+                debug_log!("Message event {} published successfully", event_id);
+            } else {
+                debug_log!("Warning: Message event {} not found in storage after creation", event_id);
+            }
+        } else {
+            debug_log!("Not publishing to relay - not connected");
         }
         
         Ok(())
@@ -743,17 +759,46 @@ impl DialogLib {
         
         debug_log!("Querying events with filter: kinds=[4,10553,445], h-tag={}", hex::encode(group_id));
         
-        // Query events from local storage
-        let events = match self.store.query_events(filter).await {
+        // Query events from local storage first
+        let mut events = match self.store.query_events(filter.clone()).await {
             Ok(events) => events,
             Err(e) => {
-                debug_log!("Failed to query events: {}", e);
-                return Ok(MessageFetchResult {
-                    messages: Vec::new(),
-                    has_more: false,
-                });
+                debug_log!("Failed to query local events: {}", e);
+                Vec::new()
             }
         };
+        
+        debug_log!("Found {} events in local storage", events.len());
+        
+        // If connected to relay, also query from relay
+        if *self.connection_status.read().await == ConnectionStatus::Connected {
+            debug_log!("Querying relay for messages...");
+            match self.client.fetch_events(filter, Duration::from_secs(5)).await {
+                Ok(relay_events) => {
+                    let relay_event_vec: Vec<nostr::Event> = relay_events.into_iter().collect();
+                    debug_log!("Found {} events from relay", relay_event_vec.len());
+                    
+                    // Store relay events locally for future offline access
+                    for event in &relay_event_vec {
+                        if let Err(e) = self.store.store_event(event.clone()).await {
+                            debug_log!("Failed to store relay event locally: {}", e);
+                        }
+                    }
+                    
+                    // Add relay events to our list (deduplication will happen later)
+                    events.extend(relay_event_vec);
+                }
+                Err(e) => {
+                    debug_log!("Failed to query relay: {}", e);
+                }
+            }
+        } else {
+            debug_log!("Not connected to relay, using only local events");
+        }
+        
+        // Deduplicate events by ID
+        let mut seen_ids = std::collections::HashSet::new();
+        events.retain(|event| seen_ids.insert(event.id));
         
         debug_log!("Found {} potential message events", events.len());
         

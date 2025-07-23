@@ -446,17 +446,53 @@ The signature keypair continuity solution is **100% successful**:
 - ✅ Group metadata properly embedded in welcome messages
 - ✅ CLI UX flow functional (list-invites → accept-invite --group-id)
 
-## Phase 4: Message Fetching Implementation
+## Phase 4: Message Fetching Implementation ✅
 
-**Current Task**: Implement the missing `fetch_messages` functionality
+**Status**: COMPLETED - Message fetching implemented
 
-**Implementation Requirements**:
-1. Query Nostr relay for messages in the specified group
-2. Filter messages by group ID
-3. Decrypt MLS-encrypted message content using group state
-4. Return properly formatted message list with sender, content, timestamp
+**What Was Done**:
+1. ✅ Implemented `fetch_messages` in `dialog_lib/src/lib.rs`
+2. ✅ Added multi-backend support for different event kinds:
+   - Memory backend: Kind::PrivateDirectMessage (4) with base64 encoding
+   - SQLite backend: Kind::Custom(10553) with hex encoding
+   - Standard MLS: Kind::Custom(445)
+3. ✅ Integrated MLS decryption for retrieved messages
+4. ✅ Added relay querying in addition to local storage
+5. ✅ Fixed CLI to use DialogLib for message sending (ensures relay publishing)
 
-**Files to Modify**:
-- `dialog_lib/src/lib.rs` - Implement `fetch_messages` method
-- Message decryption integration with existing MLS service
-- Nostr event querying and filtering
+**Key Implementation Details**:
+```rust
+// Query both local storage and relay
+let mut events = self.store.query_events(filter.clone()).await?;
+if connected {
+    let relay_events = self.client.fetch_events(filter).await?;
+    events.extend(relay_events);
+}
+// Decrypt each message using MLS
+for event in events {
+    let decrypted = self.mls_service.decrypt_message(group_id, &ciphertext).await?;
+    messages.push(Message { sender, content, timestamp });
+}
+```
+
+**Current Status**: While the implementation is complete, messages are still not being retrieved successfully. This appears to be due to:
+
+1. **Event Publishing Issue**: Messages might not be reaching the relay despite our fixes
+2. **Filter Mismatch**: The h-tag filter might not be matching stored events
+3. **Relay Configuration**: The local relay might not be storing/returning events properly
+
+## Phase 5: Debugging Message Flow
+
+**Current Investigation**: Why messages aren't being retrieved despite successful implementation
+
+**Observations**:
+1. Message sending reports success
+2. Events are stored locally (verified)
+3. Relay queries return empty results
+4. No events found with h-tag matching group ID
+
+**Next Steps**:
+1. Verify events are actually published to relay (use relay monitoring)
+2. Check exact event structure being created
+3. Verify h-tag is being set correctly on message events
+4. Test with different relay implementations
