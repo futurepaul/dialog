@@ -804,11 +804,15 @@ where
     /// A DecryptionResult with the plaintext and sender information
     pub fn decrypt_message(
         &self,
-        group_state: &[u8],
+        group_id: &[u8],
         ciphertext: &[u8],
     ) -> Result<super::DecryptionResult> {
-        // Load the group from state (will fail with current placeholder implementation)
-        let mut group = self.load_group_from_state(group_state)?;
+        // Load the group from OpenMLS storage using the group ID
+        use openmls::group::GroupId;
+        let group_id_obj = GroupId::from_slice(group_id);
+        let mut group = MlsGroup::load(self.provider.storage(), &group_id_obj)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to load group: {:?}", e)))?
+            .ok_or_else(|| Error::GenericStorageError(format!("Group not found in storage: {}", nostr::util::hex::encode(group_id))))?;
         
         // Parse the MLS message following vendor pattern
         let message_in = MlsMessageIn::tls_deserialize(&mut &ciphertext[..])?;

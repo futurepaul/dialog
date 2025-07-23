@@ -334,15 +334,27 @@ impl MlsService {
         let content = nostr::base64::engine::general_purpose::STANDARD.encode(ciphertext);
         let group_id_hex = hex::encode(group_id);
         
+        debug_log!("Creating NIP-17 event:");
+        debug_log!("  Kind: PrivateDirectMessage ({})", Kind::PrivateDirectMessage.as_u16());
+        debug_log!("  Group ID (hex): {}", group_id_hex);
+        debug_log!("  Epoch: {}", epoch);
+        debug_log!("  Content length: {} bytes", content.len());
+        
         let event = EventBuilder::new(
             Kind::PrivateDirectMessage,
             content,
         )
         .tags([
-            Tag::custom(nostr::TagKind::Custom("h".into()), vec![group_id_hex]),
+            Tag::custom(nostr::TagKind::Custom("h".into()), vec![group_id_hex.clone()]),
             Tag::custom(nostr::TagKind::Custom("mls_epoch".into()), vec![epoch.to_string()]),
         ])
         .sign_with_keys(&self.keys)?;
+        
+        debug_log!("Created event:");
+        debug_log!("  Event ID: {}", event.id);
+        debug_log!("  Author: {}", event.pubkey);
+        debug_log!("  Kind: {}", event.kind);
+        debug_log!("  Tags: {:?}", event.tags);
         
         Ok(event)
     }

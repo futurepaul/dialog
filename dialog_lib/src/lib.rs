@@ -356,22 +356,49 @@ impl DialogLib {
     pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<()> {
         debug_log!("DialogLib send_message called for group {}", hex::encode(group_id));
         
+        // Ensure we're connected before sending
+        let connection_status = *self.connection_status.read().await;
+        debug_log!("Initial connection status: {:?}", connection_status);
+        
+        if connection_status != ConnectionStatus::Connected {
+            debug_log!("Not connected, attempting to connect...");
+            self.toggle_connection().await?;
+            
+            // Give connection time to establish
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            
+            let new_status = *self.connection_status.read().await;
+            debug_log!("Connection status after toggle: {:?}", new_status);
+            
+            if new_status != ConnectionStatus::Connected {
+                return Err(DialogError::General("Failed to establish relay connection".to_string()));
+            }
+        }
+        
         // Send MLS message
         let event_id = self.mls_service.send_message(group_id, content).await?;
         debug_log!("MLS service created event with ID: {}", event_id);
         
-        // Publish to relay if connected
-        let connection_status = *self.connection_status.read().await;
-        debug_log!("Connection status: {:?}", connection_status);
-        
-        if connection_status == ConnectionStatus::Connected {
+        // Publish to relay (we're now connected)
+        if *self.connection_status.read().await == ConnectionStatus::Connected {
             // Get the event from storage and send it to the relay
             debug_log!("Attempting to fetch event {} from storage", event_id);
             if let Some(event) = self.store.get_event(event_id).await? {
-                debug_log!("Publishing message event {} to relay (kind: {})", event_id, event.kind);
-                self.client.send_event(&event).await
-                    .map_err(|e| DialogError::General(format!("Failed to publish message: {}", e)))?;
-                debug_log!("Message event {} published successfully", event_id);
+                debug_log!("Publishing message event {} to relay", event_id);
+                debug_log!("  Event kind: {}", event.kind);
+                debug_log!("  Event author: {}", event.pubkey);
+                debug_log!("  Event tags: {:?}", event.tags);
+                
+                match self.client.send_event(&event).await {
+                    Ok(output) => {
+                        debug_log!("Message event {} published successfully", event_id);
+                        debug_log!("  Relay output: {:?}", output);
+                    }
+                    Err(e) => {
+                        debug_log!("Failed to publish message event {}: {}", event_id, e);
+                        return Err(DialogError::General(format!("Failed to publish message: {}", e)));
+                    }
+                }
             } else {
                 debug_log!("Warning: Message event {} not found in storage after creation", event_id);
             }
@@ -742,9 +769,18 @@ impl DialogLib {
         
         debug_log!("Fetching messages for group: {}", hex::encode(group_id));
         
+        // Ensure we're connected for relay queries
+        let connection_status = *self.connection_status.read().await;
+        if connection_status != ConnectionStatus::Connected {
+            debug_log!("Not connected, attempting to connect for message fetch...");
+            self.toggle_connection().await?;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        
         // Build filter for group messages - need to handle both memory and SQLite backends
         // Memory backend uses Kind::PrivateDirectMessage (4) with base64 encoding
         // SQLite backend uses Kind::Custom(10553) with hex encoding
+        let group_id_hex = hex::encode(group_id);
         let filter = Filter::new()
             .kinds(vec![
                 Kind::PrivateDirectMessage,  // Memory backend (4)
@@ -753,11 +789,14 @@ impl DialogLib {
             ])
             .custom_tag(
                 SingleLetterTag::lowercase(Alphabet::H), 
-                hex::encode(group_id)
+                group_id_hex.clone()
             )
             .limit(50); // Reasonable default limit
         
-        debug_log!("Querying events with filter: kinds=[4,10553,445], h-tag={}", hex::encode(group_id));
+        debug_log!("Building filter for message query:");
+        debug_log!("  Kinds: [4, 10553, 445]");
+        debug_log!("  h-tag value: {}", group_id_hex);
+        debug_log!("  Limit: 50");
         
         // Query events from local storage first
         let mut events = match self.store.query_events(filter.clone()).await {

@@ -481,18 +481,35 @@ for event in events {
 2. **Filter Mismatch**: The h-tag filter might not be matching stored events
 3. **Relay Configuration**: The local relay might not be storing/returning events properly
 
-## Phase 5: Debugging Message Flow
+## Phase 5: Debugging Message Flow ✅
 
-**Current Investigation**: Why messages aren't being retrieved despite successful implementation
+**Status**: Root cause identified - API mismatch in decrypt_message
 
-**Observations**:
-1. Message sending reports success
-2. Events are stored locally (verified)
-3. Relay queries return empty results
-4. No events found with h-tag matching group ID
+**Investigation Results**:
+1. ✅ Messages ARE being published to relay successfully
+2. ✅ Events ARE being stored with correct h-tags
+3. ✅ Relay queries ARE returning events
+4. ❌ Decryption fails due to API mismatch
 
-**Next Steps**:
-1. Verify events are actually published to relay (use relay monitoring)
-2. Check exact event structure being created
-3. Verify h-tag is being set correctly on message events
-4. Test with different relay implementations
+**Root Cause**: The `decrypt_message` function in `dialog_mls/src/groups.rs` expects the full serialized group state as its first parameter, but it's being called with just the group_id bytes.
+
+```rust
+// What dialog_mls expects:
+pub fn decrypt_message(&self, group_state: &[u8], ciphertext: &[u8])
+
+// How it's being called:
+self.mls.decrypt_message(group_id, &ciphertext)
+```
+
+This causes the error: "Failed to parse group state: expected value at line 1 column 1" because `load_group_from_state` tries to parse the group_id bytes as JSON.
+
+## Phase 6: Fix Message Decryption
+
+**Required Fix**: Update `decrypt_message` to accept group_id and load the group from storage
+
+**Options**:
+1. Change `decrypt_message` to accept group_id and load group from OpenMLS storage
+2. Update callers to pass full group state instead of just group_id
+3. Add a wrapper method that translates between the two APIs
+
+**Recommended**: Option 1 - Fix the decrypt_message implementation to match its usage
