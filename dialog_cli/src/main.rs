@@ -95,14 +95,22 @@ fn get_secret_key(key_arg: Option<&String>) -> Result<String, CliError> {
     }
 }
 
-async fn create_storage(sk_hex: &str) -> Result<CliStorage, CliError> {
+async fn create_storage(sk_hex: &str, use_sqlite: bool) -> Result<CliStorage, CliError> {
     let keys = Keys::parse(sk_hex)?;
-    Ok(CliStorage::new(keys).await?)
+    if use_sqlite {
+        Ok(CliStorage::new_with_sqlite(keys).await?)
+    } else {
+        Ok(CliStorage::new(keys).await?)
+    }
 }
 
-async fn create_offline_storage(sk_hex: &str) -> Result<CliStorage, CliError> {
+async fn create_offline_storage(sk_hex: &str, use_sqlite: bool) -> Result<CliStorage, CliError> {
     let keys = Keys::parse(sk_hex)?;
-    Ok(CliStorage::new_offline(keys).await?)
+    if use_sqlite {
+        Ok(CliStorage::new_offline_sqlite(keys).await?)
+    } else {
+        Ok(CliStorage::new_offline(keys).await?)
+    }
 }
 
 #[tokio::main]
@@ -129,6 +137,13 @@ async fn main() -> Result<(), CliError> {
             Arg::new("debug")
                 .long("debug")
                 .help("Enable debug output")
+                .action(clap::ArgAction::SetTrue)
+                .global(true)
+        )
+        .arg(
+            Arg::new("sqlite")
+                .long("sqlite")
+                .help("Use SQLite storage backend instead of memory storage")
                 .action(clap::ArgAction::SetTrue)
                 .global(true)
         )
@@ -708,23 +723,29 @@ async fn main() -> Result<(), CliError> {
     // Get secret key for commands that need it
     let sk_arg = matches.get_one::<String>("secret_key");
     let sk_hex = get_secret_key(sk_arg)?;
+    
+    // Get SQLite flag
+    let use_sqlite = matches.get_flag("sqlite");
+    if use_sqlite {
+        println!("🗄️  Using SQLite storage backend");
+    }
 
     match matches.subcommand() {
         // Database management commands
         Some(("wipe-db", sub_matches)) => {
             let confirm = sub_matches.get_flag("confirm");
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             database::wipe_db(&storage, confirm).await?;
         }
         
         Some(("db-info", _)) => {
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             database::db_info(&storage).await?;
         }
         
         Some(("export-db", sub_matches)) => {
             let output = sub_matches.get_one::<String>("output").unwrap();
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             database::export_db(&storage, output).await?;
         }
         
@@ -740,7 +761,7 @@ async fn main() -> Result<(), CliError> {
                 None
             };
             
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             database::inspect_db(&storage, kinds, details).await?;
         }
         
@@ -756,7 +777,7 @@ async fn main() -> Result<(), CliError> {
                 None
             };
             
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             database::export_events_json(&storage, output, kinds).await?;
         }
         
@@ -771,39 +792,39 @@ async fn main() -> Result<(), CliError> {
         // Connection management commands
         Some(("connect", sub_matches)) => {
             let relay_url = sub_matches.get_one::<String>("relay").cloned();
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             connection::connect(&mut storage, relay_url).await?;
         }
         
         Some(("disconnect", _)) => {
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             connection::disconnect(&mut storage).await?;
         }
         
         Some(("status", _)) => {
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             connection::status(&storage).await?;
         }
         
         // Identity & Profile Management commands
         Some(("get-pubkey", _)) => {
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             identity::get_pubkey(&storage)?;
         }
         
         Some(("publish-keypackages", sub_matches)) => {
             let count = sub_matches.get_one::<u32>("count").cloned();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             identity::publish_keypackages(&storage, count).await?;
         }
         
         Some(("list-keypackages", _)) => {
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             identity::list_keypackages(&storage, true, None).await?;
         }
         
         Some(("refresh-keypackages", _)) => {
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             identity::refresh_keypackages(&storage).await?;
         }
         
@@ -811,13 +832,13 @@ async fn main() -> Result<(), CliError> {
             let name = sub_matches.get_one::<String>("name").unwrap();
             let about = sub_matches.get_one::<String>("about").map(|s| s.as_str());
             let picture = sub_matches.get_one::<String>("picture").map(|s| s.as_str());
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             identity::publish_profile(&storage, name, about, picture).await?;
         }
         
         Some(("get-profile", sub_matches)) => {
             let pubkey = sub_matches.get_one::<String>("pubkey").map(|s| s.as_str());
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             identity::get_profile(&storage, pubkey).await?;
         }
         
@@ -825,7 +846,7 @@ async fn main() -> Result<(), CliError> {
             let name = sub_matches.get_one::<String>("name").map(|s| s.as_str());
             let about = sub_matches.get_one::<String>("about").map(|s| s.as_str());
             let picture = sub_matches.get_one::<String>("picture").map(|s| s.as_str());
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             identity::update_profile(&storage, name, about, picture).await?;
         }
         
@@ -833,23 +854,23 @@ async fn main() -> Result<(), CliError> {
         Some(("add-contact", sub_matches)) => {
             let pubkey = sub_matches.get_one::<String>("pubkey").unwrap();
             let name = sub_matches.get_one::<String>("name").map(|s| s.as_str());
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             contact::add_contact(&storage, pubkey, name).await?;
         }
         
         Some(("list-contacts", _)) => {
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             contact::list_contacts(&storage, false).await?;
         }
         
         Some(("remove-contact", sub_matches)) => {
             let pubkey = sub_matches.get_one::<String>("pubkey").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             contact::remove_contact(&storage, pubkey).await?;
         }
         
         Some(("sync-contacts", _)) => {
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             contact::sync_contacts(&storage).await?;
         }
         
@@ -862,49 +883,49 @@ async fn main() -> Result<(), CliError> {
             let name = sub_matches.get_one::<String>("name").unwrap();
             let description = sub_matches.get_one::<String>("description").map(|s| s.as_str());
             let members = sub_matches.get_one::<String>("members").map(|s| s.as_str());
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             group::create_group_with_members(&mut storage, name, description, members).await?
         }
         
         Some(("list-groups-verbose", _)) => {
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             group::list_groups_verbose(&storage).await?;
         }
         
         Some(("group-members", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             group::get_group_members(&storage, group_id).await?;
         }
         
         Some(("leave-group", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             group::leave_group(&storage, group_id).await?;
         }
         
         Some(("delete-group", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             group::delete_group(&storage, group_id).await?;
         }
         
         Some(("add-members", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             let members = sub_matches.get_one::<String>("members").unwrap();
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             group::add_members_to_group(&mut storage, group_id, members).await?
         }
         
         Some(("remove-member", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             let member = sub_matches.get_one::<String>("member").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             group::remove_member_from_group(&storage, group_id, member).await?;
         }
         
         Some(("list-groups", _)) => {
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             let groups = storage.mls_service.list_groups().await?;
             
             if groups.is_empty() {
@@ -917,14 +938,14 @@ async fn main() -> Result<(), CliError> {
         }
         
         Some(("list-invites", _)) => {
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             group::list_pending_invites(&mut storage).await?
         }
         
         Some(("accept-invite", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             println!("🎯 CLI: Starting accept-invite for group: {}", group_id);
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             println!("🏗️ CLI: Storage initialized, proceeding with accept-invite");
             group::accept_invite(&mut storage, group_id).await?;
             println!("✅ CLI: Accept-invite completed successfully");
@@ -932,12 +953,12 @@ async fn main() -> Result<(), CliError> {
         
         Some(("reject-invite", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             group::reject_invite(&storage, group_id).await?;
         }
         
         Some(("accept-all-invites", _)) => {
-            let mut storage = create_storage(&sk_hex).await?;
+            let mut storage = create_storage(&sk_hex, use_sqlite).await?;
             group::accept_all_invites(&mut storage).await?;
         }
         
@@ -945,7 +966,7 @@ async fn main() -> Result<(), CliError> {
         Some(("send-message", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             let message = sub_matches.get_one::<String>("message").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             message::send_message(&storage, group_id, message).await?;
         }
         
@@ -953,18 +974,18 @@ async fn main() -> Result<(), CliError> {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             let limit = sub_matches.get_one::<u32>("limit").cloned().unwrap_or(50) as usize;
             let since = sub_matches.get_one::<u64>("since").cloned().map(|v| v as i64);
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             message::fetch_messages(&storage, group_id, limit, since).await?;
         }
         
         Some(("watch", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             message::watch_group(&storage, group_id).await?;
         }
         
         Some(("watch-all", _)) => {
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             message::watch_all_groups(&storage).await?;
         }
         
@@ -972,7 +993,7 @@ async fn main() -> Result<(), CliError> {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
             let output = sub_matches.get_one::<String>("output").unwrap();
             let format = sub_matches.get_one::<String>("format").unwrap();
-            let storage = create_storage(&sk_hex).await?;
+            let storage = create_storage(&sk_hex, use_sqlite).await?;
             // For now, use fetch_messages_with_result to get the messages
             message::fetch_messages_with_result(&storage, group_id, 1000, None).await?;
             println!("Messages would be exported to: {} in {} format", output, format);
@@ -980,7 +1001,7 @@ async fn main() -> Result<(), CliError> {
         
         Some(("get-group-info", sub_matches)) => {
             let group_id = sub_matches.get_one::<String>("group_id").unwrap();
-            let storage = create_offline_storage(&sk_hex).await?;
+            let storage = create_offline_storage(&sk_hex, use_sqlite).await?;
             group::get_group_info(&storage, group_id).await?;
         }
         

@@ -7,7 +7,9 @@ pub mod unified_store;
 pub mod mls_events;
 pub mod mls_events_extended;
 pub mod mls_service;
+pub mod mls_service_sqlite;
 pub mod mls_service_init;
+pub mod mls_service_trait;
 pub mod storage_debug;
 pub mod event_kinds;
 pub mod relay_sync;
@@ -23,6 +25,7 @@ pub use types::*;
 pub use errors::*;
 pub use service::MlsService;
 pub use config::DialogConfig;
+pub use mls_service_trait::MlsServiceBackend;
 
 // Re-export unified store types
 pub use unified_store::{UnifiedEventStore, MlsStateType};
@@ -47,9 +50,8 @@ use tokio::sync::{mpsc, RwLock, Mutex};
 use std::time::Duration;
 
 /// Main interface for the dialog library
-#[derive(Debug)]
 pub struct DialogLib {
-    mls_service: Arc<mls_service::MlsService>,
+    mls_service: Arc<dyn MlsServiceBackend>,
     keys: Keys,
     client: Arc<Client>,
     relay_url: String,
@@ -63,7 +65,17 @@ pub struct DialogLib {
 }
 
 impl DialogLib {
-    /// Create a new DialogLib instance with generated keys
+    /// Create a new DialogLib instance with a custom MLS backend
+    pub async fn new_with_backend(
+        mls_service: Arc<dyn MlsServiceBackend>,
+        keys: Keys,
+        relay_url: String,
+        store: Arc<UnifiedEventStore>,
+    ) -> Result<Self> {
+        Self::new_internal_with_backend(mls_service, keys, relay_url, store).await
+    }
+    
+    /// Create a new DialogLib instance with generated keys (legacy - creates memory backend)
     pub async fn new() -> Result<Self> {
         let keys = Keys::generate();
         let config = DialogConfig::new();
@@ -74,7 +86,7 @@ impl DialogLib {
         Self::new_internal(keys, relay_url, None).await
     }
     
-    /// Create a new DialogLib instance with specific keys
+    /// Create a new DialogLib instance with specific keys (legacy - creates memory backend)
     pub async fn new_with_keys(keys: Keys) -> Result<Self> {
         let config = DialogConfig::new();
         let relay_url = config.relay_urls.first()
@@ -84,7 +96,7 @@ impl DialogLib {
         Self::new_internal(keys, relay_url, None).await
     }
     
-    /// Create a new DialogLib instance with persistent storage
+    /// Create a new DialogLib instance with persistent storage (legacy - creates memory backend)
     pub async fn new_with_storage(keys: Keys, relay_url: impl Into<String>, storage_path: impl AsRef<Path>) -> Result<Self> {
         Self::new_internal(keys, relay_url.into(), Some(storage_path.as_ref().to_path_buf())).await
     }
@@ -158,6 +170,65 @@ impl DialogLib {
             subscription_handle: Arc::new(Mutex::new(None)),
             store: store.clone(),
         })
+    }
+    
+    /// Internal constructor with custom backend
+    async fn new_internal_with_backend(
+        mls_service: Arc<dyn MlsServiceBackend>,
+        keys: Keys,
+        relay_url: String,
+        store: Arc<UnifiedEventStore>,
+    ) -> Result<Self> {
+        // Create nostr client
+        debug_log!("DialogLib: Creating client for relay: {}", relay_url);
+        let client = Client::new(keys.clone());
+        
+        debug_log!("DialogLib: Adding relay: {}", relay_url);
+        client.add_relay(&relay_url).await
+            .map_err(|e| DialogError::General(format!("Failed to add relay: {}", e)))?;
+        
+        // Connect to the relay
+        debug_log!("DialogLib: Connecting to relay...");
+        client.connect().await;
+        
+        // Wait for connection to establish
+        debug_log!("DialogLib: Waiting for connection to establish...");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        
+        // Verify connection
+        let relays = client.relays().await;
+        debug_log!("DialogLib: After connect, have {} relays", relays.len());
+        for (url, info) in &relays {
+            debug_log!("DialogLib: - {} (status: {:?})", url, info.status());
+        }
+        
+        // Load contacts from storage
+        debug_log!("DialogLib: Loading contacts from storage...");
+        let stored_contacts = store.load_contacts().await
+            .unwrap_or_else(|e| {
+                debug_log!("DialogLib: Failed to load contacts: {}", e);
+                Vec::new()
+            });
+        debug_log!("DialogLib: Loaded {} contacts from storage", stored_contacts.len());
+        
+        Ok(Self {
+            mls_service,
+            keys,
+            client: Arc::new(client),
+            relay_url,
+            connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
+            active_conversation: Arc::new(RwLock::new(None)),
+            contacts: Arc::new(RwLock::new(stored_contacts)),
+            conversations: Arc::new(RwLock::new(Vec::new())),
+            pending_invites: Arc::new(RwLock::new(Vec::new())),
+            subscription_handle: Arc::new(Mutex::new(None)),
+            store,
+        })
+    }
+    
+    /// Get a reference to the underlying store
+    pub fn store(&self) -> &Arc<UnifiedEventStore> {
+        &self.store
     }
     
     /// Get all contacts
@@ -460,10 +531,13 @@ impl DialogLib {
     
     /// Publish key packages to the relay
     pub async fn publish_key_packages(&self, count: u32) -> Result<Vec<String>> {
+        println!("🟢 DialogLib@{:p} - publish_key_packages called with count: {}", self, count);
+        println!("🟢 DialogLib using MLS service: {:p}", &*self.mls_service);
         let mut event_ids = Vec::new();
         
         // Generate multiple key packages
         for i in 0..count {
+            debug_log!("🟢 DialogLib - Generating key package {} of {}", i + 1, count);
             let kp_result = self.mls_service.generate_key_package().await?;
             
             // Create key package event
@@ -605,6 +679,7 @@ impl DialogLib {
     /// Accept a group invite
     pub async fn accept_invite(&self, group_id: &str) -> Result<()> {
         debug_log!("🎭 DIALOGLIB: accept_invite called for group: {}", group_id);
+        println!("🟢 DialogLib@{:p} using MLS service: {:p}", self, &*self.mls_service);
         
         // Find the invite in our cache
         let invites = self.pending_invites.read().await;
@@ -621,6 +696,7 @@ impl DialogLib {
         
         // Process the welcome message
         debug_log!("🎁 DIALOGLIB: Processing welcome message via MlsService...");
+        println!("🟢 About to call process_welcome on MLS service: {:p}", &*self.mls_service);
         let _join_result = self.mls_service.process_welcome(&invite.welcome_data).await?;
         debug_log!("✅ DIALOGLIB: Welcome processing completed successfully");
         

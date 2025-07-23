@@ -237,18 +237,18 @@ pub async fn add_members_to_group(
     // Add members to the MLS group using dialog_lib
     match storage.mls_service.add_members(&group_id_bytes, members_with_key_packages).await {
         Ok(result) => {
+            let welcome_messages = result.welcome_messages;
             println!("✓ Successfully added members to group");
-            println!("  Group epoch: {}", result.new_state.epoch);
-            println!("  Welcome messages to send: {}", result.welcome_messages.len());
+            println!("  Welcome messages to send: {}", welcome_messages.len());
             
             // Send welcome messages to new members
-            if !result.welcome_messages.is_empty() {
+            if !welcome_messages.is_empty() {
                 println!("\nSending welcome messages...");
-                for (recipient_pubkey, welcome_data) in result.welcome_messages {
+                for (recipient_pubkey, welcome_data) in &welcome_messages {
                     println!("  Sending welcome to {}...", recipient_pubkey.to_hex());
                     
                     // Create gift-wrapped welcome message (NIP-59)
-                    match create_welcome_message(&storage.keys, &recipient_pubkey, &welcome_data, group_id).await {
+                    match create_welcome_message(&storage.keys, &recipient_pubkey, welcome_data, group_id).await {
                         Ok(gift_wrap_event) => {
                             println!("    DEBUG: Created gift wrap event: {}", gift_wrap_event.id);
                             println!("    DEBUG: Gift wrap pubkey: {}", gift_wrap_event.pubkey);

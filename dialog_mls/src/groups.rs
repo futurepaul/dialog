@@ -10,11 +10,14 @@ use crate::{
     constants::{REQUIRED_EXTENSIONS, NOSTR_GROUP_DATA_EXTENSION_TYPE},
     extension::NostrGroupDataExtension,
     Error, GroupCreationResult, Result, UpdateGroupResult, JoinGroupResult,
-    MlsGroupState,
+    MlsGroupState, WelcomePreview, ProcessedWelcome, ProcessedWelcomeState, Timestamp,
 };
 
 /// Group operations implementation
-impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super::DialogMls<P> {
+impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> 
+where
+    P::CryptoProvider: openmls::prelude::OpenMlsCrypto,
+{
     /// Create a new MLS group with Nostr metadata
     ///
     /// # Arguments
@@ -83,8 +86,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             credential_with_key,
         ).map_err(|e| Error::GenericStorageError(format!("Failed to create group: {:?}", e)))?;
 
-        // Export the initial group state
-        let group_state = self.export_group_state(&mls_group)?;
+        // Export the initial group state with the signature keypair
+        let group_state = self.export_group_state_with_keypair(&mls_group, creator_signature_keypair)?;
 
         // Create group info event (placeholder for now)
         let group_info_event = self.create_group_info_event(&mls_group)?;
@@ -107,14 +110,73 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
     /// # Returns
     ///
     /// An UpdateGroupResult with the new state, welcome messages, and commit message
+    
+    /// Build welcome events for key packages (Whitenoise pattern)
+    ///
+    /// Creates proper Nostr Kind:444 events for welcome messages
+    ///
+    /// # Arguments 
+    ///
+    /// * `welcome_data` - Serialized welcome message bytes
+    /// * `group_relays` - Relay URLs for the group
+    /// * `key_package_event_id` - Event ID of the key package being welcomed
+    ///
+    /// # Returns
+    ///
+    /// UnsignedEvent ready for publishing
+    pub fn build_welcome_event(
+        &self,
+        welcome_data: &[u8],
+        group_relays: &[nostr::RelayUrl],
+        key_package_event_id: &nostr::EventId,
+    ) -> Result<nostr::UnsignedEvent> {
+        use nostr::{Kind, Tags, Tag, Timestamp, UnsignedEvent};
+        
+        // Create a dummy public key for the unsigned event (will be signed later)
+        let dummy_pubkey = nostr::PublicKey::from_slice(&[1; 32]).unwrap();
+        
+        // Hex encode the welcome message
+        let hex_content = nostr::util::hex::encode(welcome_data);
+        
+        // Build tags following Whitenoise pattern
+        let mut tags = Tags::new();
+        
+        // Add relay tags for group relays
+        for relay in group_relays {
+            tags.push(Tag::parse(vec!["relay", &relay.to_string()]).map_err(|e| Error::UnsupportedMessage(format!("Failed to create relay tag: {}", e)))?);
+        }
+        
+        // Add reference to the key package event
+        tags.push(Tag::event(*key_package_event_id));
+        
+        Ok(UnsignedEvent {
+            id: None,
+            pubkey: dummy_pubkey,
+            created_at: Timestamp::now(),
+            kind: Kind::Custom(444), // Whitenoise uses Kind:444 for welcome events
+            tags,
+            content: hex_content,
+        })
+    }
+
     pub fn add_members(
         &self,
         group_state: &MlsGroupState,
-        signer: &SignatureKeyPair,
         key_packages: Vec<(PublicKey, Vec<u8>)>,
     ) -> Result<UpdateGroupResult> {
         // Load the group from state
         let mut group = self.load_group_from_state(&group_state.serialized_group)?;
+        
+        // Get the signature keypair using the stored public key and scheme - this ensures signature continuity
+        use openmls_traits::types::SignatureScheme;
+        let signature_scheme = SignatureScheme::try_from(group_state.our_signature_scheme)
+            .map_err(|_| Error::GenericStorageError("Invalid signature scheme".to_string()))?;
+        
+        let signer = SignatureKeyPair::read(
+            self.provider.storage(),
+            &group_state.our_signature_public_key,
+            signature_scheme
+        ).ok_or_else(|| Error::GenericStorageError("Failed to load signature keypair from storage".to_string()))?;
 
         // Parse the key packages
         println!("DEBUG: Parsing {} key packages for add_members", key_packages.len());
@@ -138,9 +200,10 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
 
         // Add members and get commit and welcome
         println!("DEBUG: About to call group.add_members with {} parsed packages", parsed_packages.len());
+        println!("DEBUG: Using stored signature keypair - should fix InvalidNodeSignature!");
         let (commit, welcome_option, group_info) = group.add_members(
             &self.provider,
-            signer,
+            &signer, // Now using the correct stored signature keypair
             &parsed_packages,
         ).map_err(|e| {
             println!("DEBUG: group.add_members FAILED: {:?}", e);
@@ -172,8 +235,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         group.merge_pending_commit(&self.provider)
             .map_err(|e| Error::GenericStorageError(format!("Failed to merge commit: {:?}", e)))?;
 
-        // Export the updated state
-        let new_state = self.export_group_state(&group)?;
+        // Export the updated state with the same signature keypair
+        let new_state = self.export_group_state_with_keypair(&group, &signer)?;
 
         // Serialize the commit message
         let commit_message = commit.tls_serialize_detached()?;
@@ -185,12 +248,123 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         })
     }
 
-    /// Process a welcome message to join a group
+    /// Preview a welcome message before accepting (Whitenoise pattern)
+    ///
+    /// This creates a StagedWelcome for validation without joining the group
+    /// 
+    /// # Arguments
+    ///
+    /// * `wrapper_event_id` - ID of the wrapper event containing the welcome
+    /// * `welcome_event` - The welcome event to preview
+    ///
+    /// # Returns
+    ///
+    /// A WelcomePreview containing the staged welcome and group metadata
+    pub fn preview_welcome(
+        &self,
+        wrapper_event_id: &nostr::EventId,
+        welcome_event: &nostr::UnsignedEvent,
+    ) -> Result<WelcomePreview> {
+        // Decode hex content from the welcome event
+        let hex_content = match nostr::util::hex::decode(&welcome_event.content) {
+            Ok(content) => content,
+            Err(e) => {
+                let error_string = format!("Failed to decode hex content: {}", e);
+                
+                // Track the failed processing attempt
+                let processed_welcome = ProcessedWelcome {
+                    wrapper_event_id: *wrapper_event_id,
+                    welcome_event_id: welcome_event.id.unwrap_or(*wrapper_event_id),
+                    processed_at: Timestamp::now(),
+                    state: ProcessedWelcomeState::Failed,
+                    failure_reason: Some(error_string.clone()),
+                };
+                
+                if let Ok(mut store) = self.processed_welcome_store.write() {
+                    let _ = store.save_processed_welcome(processed_welcome);
+                }
+                
+                return Err(Error::UnsupportedMessage(error_string));
+            }
+        };
+
+        // Parse the serialized welcome and create staged welcome
+        let welcome_preview = match self.parse_serialized_welcome_to_staged(&hex_content) {
+            Ok((staged_welcome, nostr_group_data)) => WelcomePreview {
+                staged_welcome,
+                nostr_group_data,
+            },
+            Err(e) => {
+                let error_string = format!("Failed to parse welcome: {:?}", e);
+                
+                // Track the failed processing attempt
+                let processed_welcome = ProcessedWelcome {
+                    wrapper_event_id: *wrapper_event_id,
+                    welcome_event_id: welcome_event.id.unwrap_or(*wrapper_event_id),
+                    processed_at: Timestamp::now(),
+                    state: ProcessedWelcomeState::Failed,
+                    failure_reason: Some(error_string.clone()),
+                };
+                
+                if let Ok(mut store) = self.processed_welcome_store.write() {
+                    let _ = store.save_processed_welcome(processed_welcome);
+                }
+                
+                return Err(e);
+            }
+        };
+
+        // Track successful processing
+        let processed_welcome = ProcessedWelcome {
+            wrapper_event_id: *wrapper_event_id,
+            welcome_event_id: welcome_event.id.unwrap_or(*wrapper_event_id),
+            processed_at: Timestamp::now(),
+            state: ProcessedWelcomeState::Success,
+            failure_reason: None,
+        };
+        
+        if let Ok(mut store) = self.processed_welcome_store.write() {
+            let _ = store.save_processed_welcome(processed_welcome);
+        }
+
+        Ok(welcome_preview)
+    }
+
+    /// Accept a welcome by converting staged welcome to active group
+    ///
+    /// This follows the Whitenoise pattern of preview-then-accept
+    ///
+    /// # Arguments 
+    ///
+    /// * `welcome_preview` - The preview result from preview_welcome
+    ///
+    /// # Returns
+    ///
+    /// A JoinGroupResult with the group state and metadata
+    pub fn accept_welcome(
+        &self,
+        welcome_preview: WelcomePreview,
+    ) -> Result<JoinGroupResult> {
+        // Convert the staged welcome to an active MLS group
+        let mls_group = welcome_preview.staged_welcome
+            .into_group(&self.provider)
+            .map_err(|e| Error::GenericStorageError(format!("Failed to create group from staged welcome: {:?}", e)))?;
+        
+        // Export the group state - this will load the signature keypair from storage
+        // When joining a group, the keypair should already be in storage from when we created the key package
+        let group_state = self.export_group_state(&mls_group)?;
+        
+        Ok(JoinGroupResult {
+            group_state,
+            group_metadata: welcome_preview.nostr_group_data,
+        })
+    }
+
+    /// Process a welcome message to join a group (updated to use preview-accept pattern)
     ///
     /// # Arguments
     ///
-    /// * `welcome_data` - Serialized welcome message (hex-encoded)
-    /// * `key_package_secret` - The signature keypair corresponding to the key package
+    /// * `welcome_data` - Serialized welcome message bytes
     ///
     /// # Returns
     ///
@@ -199,21 +373,24 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         &self,
         welcome_data: &[u8],
     ) -> Result<JoinGroupResult> {
-        // Parse the welcome message following vendor/nostr pattern
-        let (mls_group, nostr_group_data) = self.parse_serialized_welcome(welcome_data)?;
+        // Use the new staged welcome approach for better error handling
+        let (staged_welcome, nostr_group_data) = self.parse_serialized_welcome_to_staged(welcome_data)?;
         
-        // Export the group state
-        let group_state = self.export_group_state(&mls_group)?;
+        // Create WelcomePreview to use the accept_welcome method
+        let welcome_preview = WelcomePreview {
+            staged_welcome,
+            nostr_group_data,
+        };
         
-        Ok(JoinGroupResult {
-            group_state,
-            group_metadata: nostr_group_data,
-        })
+        // Accept the welcome using the standardized pattern
+        self.accept_welcome(welcome_preview)
     }
 
-    /// Parse a serialized welcome message and extract group information
+    /// Parse a serialized welcome message and extract group information (legacy method)
     ///
     /// This follows the pattern from vendor/nostr/mls implementation
+    /// Use parse_serialized_welcome_to_staged for new code
+    #[allow(dead_code)]
     fn parse_serialized_welcome(
         &self,
         welcome_data: &[u8],
@@ -235,8 +412,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         
         // Debug: Show welcome secrets and more details
         println!("DEBUG: Welcome has {} secrets", welcome.secrets().len());
-        for (i, secret) in welcome.secrets().iter().enumerate() {
-            println!("DEBUG: Secret {}: hash_ref = {}", i, nostr::util::hex::encode(secret.new_member().as_slice()));
+        for (_i, _secret) in welcome.secrets().iter().enumerate() {
+            println!("DEBUG: Secret {}: hash_ref = {}", _i, nostr::util::hex::encode(_secret.new_member().as_slice()));
         }
         
         // Try to get more info about the welcome (using available public API)
@@ -269,8 +446,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         
         // Try to check what's in storage for the expected key package
         let storage = self.provider.storage();
-        for (i, secret) in welcome.secrets().iter().enumerate() {
-            let hash_ref = secret.new_member();
+        for (_i, _secret) in welcome.secrets().iter().enumerate() {
+            let hash_ref = _secret.new_member();
             let hash_ref_hex = nostr::util::hex::encode(hash_ref.as_slice());
             println!("DEBUG: Trying to find key package with hash_ref: {}", hash_ref_hex);
             
@@ -319,8 +496,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         
         // Check welcome structure
         println!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
-        for (i, secret) in welcome.secrets().iter().enumerate() {
-            println!("DEBUG: Welcome secret {} encrypted to key package hash", i);
+        for (_i, _secret) in welcome.secrets().iter().enumerate() {
+            println!("DEBUG: Welcome secret {} encrypted to key package hash", _i);
         }
         
         // FINAL FIX ATTEMPT: Since we can't get the ratchet tree easily, 
@@ -381,6 +558,57 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         Ok((mls_group, nostr_group_data))
     }
 
+    /// Parse a serialized welcome message and return staged welcome (Whitenoise pattern)
+    ///
+    /// This creates a StagedWelcome for validation without converting to MlsGroup
+    fn parse_serialized_welcome_to_staged(
+        &self,
+        welcome_data: &[u8],
+    ) -> Result<(StagedWelcome, NostrGroupDataExtension)> {
+        println!("DEBUG: Parsing welcome message to staged - {} bytes", welcome_data.len());
+        
+        // Parse the MLS message
+        let welcome_message_in = MlsMessageIn::tls_deserialize(&mut &welcome_data[..])?;
+        println!("DEBUG: Successfully deserialized MLS message");
+        
+        // Extract the welcome from the message
+        let welcome: Welcome = match welcome_message_in.extract() {
+            MlsMessageBodyIn::Welcome(welcome) => {
+                println!("DEBUG: Successfully extracted welcome from message");
+                welcome
+            }
+            _ => return Err(Error::UnsupportedMessage("Not a welcome message".to_string())),
+        };
+        
+        // SPEC COMPLIANCE: Enable ratchet tree extension for welcome processing
+        let mls_group_config = MlsGroupJoinConfig::builder()
+            .use_ratchet_tree_extension(true)  // REQUIRED by NIP-EE spec line 119
+            .build();
+        
+        println!("DEBUG: Creating staged welcome with Whitenoise pattern...");
+        
+        // Create staged welcome - this is where the error typically occurs
+        let staged_welcome = StagedWelcome::new_from_welcome(
+            &self.provider,
+            &mls_group_config,
+            welcome,
+            None, // No ratchet tree parameter 
+        ).map_err(|e| {
+            println!("DEBUG: StagedWelcome creation failed with: {:?}", e);
+            Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e))
+        })?;
+        
+        // Extract Nostr group data from the staged welcome's group context
+        // Following Whitenoise pattern: NostrGroupDataExtension::from_group_context()
+        let nostr_group_data = NostrGroupDataExtension::from_group_context(
+            staged_welcome.group_context()
+        )?;
+        
+        println!("DEBUG: Successfully created staged welcome and extracted group data");
+        
+        Ok((staged_welcome, nostr_group_data))
+    }
+
     /// Get the required capabilities for Nostr groups
     fn group_capabilities(&self) -> Capabilities {
         Capabilities::new(
@@ -407,16 +635,24 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
     pub fn remove_members(
         &self,
         group_state: &MlsGroupState,
-        signer: &SignatureKeyPair,
         member_indices: &[LeafNodeIndex],
     ) -> Result<UpdateGroupResult> {
         // Load the group from state
         let mut group = self.load_group_from_state(&group_state.serialized_group)?;
 
+        // Use the signature keypair stored in the group state - this ensures signature continuity
+        let signature_scheme = openmls::prelude::SignatureScheme::try_from(group_state.our_signature_scheme)
+            .map_err(|e| Error::GenericStorageError(format!("Invalid signature scheme: {:?}", e)))?;
+        let signer = SignatureKeyPair::read(
+            self.provider.storage(),
+            &group_state.our_signature_public_key,
+            signature_scheme
+        ).ok_or_else(|| Error::GenericStorageError("Failed to load signature keypair from storage".to_string()))?;
+        
         // Remove members
         let (commit, _welcome_option, _group_info) = group.remove_members(
             &self.provider,
-            signer,
+            &signer, // Now using the correct stored signature keypair
             member_indices,
         ).map_err(|e| Error::GenericStorageError(format!("Failed to remove members: {:?}", e)))?;
 
@@ -427,8 +663,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
         group.merge_pending_commit(&self.provider)
             .map_err(|e| Error::GenericStorageError(format!("Failed to merge commit: {:?}", e)))?;
 
-        // Export the updated state
-        let new_state = self.export_group_state(&group)?;
+        // Export the updated state with the same signature keypair
+        let new_state = self.export_group_state_with_keypair(&group, &signer)?;
 
         // Serialize the commit message
         let commit_message = commit.tls_serialize_detached()?;
@@ -519,7 +755,7 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
     pub fn encrypt_message(
         &self,
         group_id: &[u8],
-        signer: &SignatureKeyPair,
+        _signer: &SignatureKeyPair,
         plaintext: &[u8],
     ) -> Result<super::EncryptionResult> {
         // Load the group from memory storage
@@ -530,15 +766,17 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> super
             Err(e) => return Err(Error::GenericStorageError(format!("Failed to load group: {:?}", e))),
         };
         
+        // TODO: Load the correct signature keypair here instead of using dummy
+        
         // Create MLS application message following vendor pattern
-        let mls_message = group.create_message(&self.provider, signer, plaintext)?;
+        let mls_message = group.create_message(&self.provider, _signer, plaintext)?;
         
         // Get current epoch for tracking
         let epoch = group.epoch().as_u64();
         
         // Export secret for NIP-44 encryption (following vendor pattern)
         let exporter_secret = group.export_secret(
-            &self.provider,
+            self.provider.crypto(),
             "Dialog MLS",  // Use our own label
             &[],
             32,

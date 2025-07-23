@@ -4,12 +4,15 @@
 //! dialog_mls library and persisting state through UnifiedEventStore.
 
 use std::sync::Arc;
+use async_trait::async_trait;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, Timestamp};
-use crate::{Result, UnifiedEventStore, debug_log};
+use crate::{Result, UnifiedEventStore, debug_log, MlsServiceBackend};
 use dialog_mls::{
     MemoryDialogMls, NostrGroupConfigData, KeyPackageResult,
-    GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult
+    GroupCreationResult, UpdateGroupResult, DecryptionResult, JoinGroupResult,
+    MlsGroupState, extension::NostrGroupDataExtension
 };
+use openmls::prelude::LeafNodeIndex;
 
 /// MLS Service that bridges dialog_mls and storage
 pub struct MlsService {
@@ -32,6 +35,11 @@ impl MlsService {
     pub fn store(&self) -> &Arc<UnifiedEventStore> {
         &self.store
     }
+    
+    /// Get instance ID for debugging
+    pub fn instance_id(&self) -> String {
+        format!("MemoryMlsService@{:p}", self)
+    }
 
     /// Get access to the underlying MLS provider (for testing)
     #[cfg(test)]
@@ -42,11 +50,13 @@ impl MlsService {
     /// Create a new MLS service (without restoration - use new_with_restoration for full init)
     pub fn new(store: Arc<UnifiedEventStore>, keys: Keys) -> Self {
         // Always create fresh MemoryDialogMls - restoration happens in new_with_restoration
-        Self {
+        let service = Self {
             mls: MemoryDialogMls::new(),
             store,
             keys,
-        }
+        };
+        debug_log!("🔵 Created new MLS service instance: {}", service.instance_id());
+        service
     }
     
     /// Create a new MLS service with full state restoration
@@ -139,7 +149,14 @@ impl MlsService {
         // 4. Persist MemoryStorage after creating group
         self.persist_memory_storage().await?;
         
-        // 7. Return the result (without the consumed group_info_event)
+        // 5. Cache the group state so list_groups can find it
+        self.store.cache_mls_state(
+            &result.group_state.group_id,
+            crate::unified_store::MlsStateType::GroupStateCache,
+            result.group_state.serialized_group.clone()
+        ).await?;
+        
+        // 6. Return the result (without the consumed group_info_event)
         Ok(GroupCreationResult {
             group_state: result.group_state,
             welcome_messages: result.welcome_messages,
@@ -160,9 +177,6 @@ impl MlsService {
         group_id: &[u8],
         members: Vec<(PublicKey, Vec<u8>)> // (pubkey, serialized_key_package)
     ) -> Result<UpdateGroupResult> {
-        // Get the signer key pair for this user
-        let kp_result = self.generate_key_package().await?;
-        
         // Load group from OpenMLS storage and export its state
         use openmls::prelude::*;
         let group_id_obj = GroupId::from_slice(group_id);
@@ -171,10 +185,9 @@ impl MlsService {
             .ok_or_else(|| crate::DialogError::General("Group not found in storage".to_string()))?;
         let group_state = self.mls.export_group_state(&group)?;
         
-        // Add members using dialog_mls
+        // Add members using dialog_mls (uses the stored signature keypair from group state)
         let result = self.mls.add_members(
             &group_state,
-            &kp_result.signature_keypair,
             members
         )?;
         
@@ -266,7 +279,7 @@ impl MlsService {
                         // Try to parse the welcome to see what key package it's looking for
                         use openmls::prelude::*;
                         use openmls::prelude::tls_codec::Deserialize;
-                        if let Ok(_welcome_msg) = MlsMessageIn::tls_deserialize(&mut welcome.as_ref()) {
+                        if let Ok(_welcome_msg) = MlsMessageIn::tls_deserialize::<&[u8]>(&mut welcome.as_ref()) {
                             debug_log!("Welcome message parsed successfully, checking details...");
                             // The actual key package reference is encrypted, but we can log basic info
                         }
@@ -278,6 +291,15 @@ impl MlsService {
         
         // Persist MemoryStorage after processing welcome
         self.persist_memory_storage().await?;
+        
+        // Cache the group state so list_groups can find it (same as create_group does)
+        self.store.cache_mls_state(
+            &result.group_state.group_id,
+            crate::unified_store::MlsStateType::GroupStateCache,
+            result.group_state.serialized_group.clone()
+        ).await?;
+        
+        debug_log!("✅ MLSSERVICE: Group cached after processing welcome");
         
         Ok(result)
     }
@@ -451,5 +473,65 @@ mod tests {
         
         assert!(!result.group_state.group_id.is_empty());
         assert!(!result.group_state.serialized_group.is_empty());
+    }
+}
+
+/// Implementation of MlsServiceBackend trait for MlsService
+#[async_trait]
+impl MlsServiceBackend for MlsService {
+    async fn generate_key_package(&self) -> Result<KeyPackageResult> {
+        self.generate_key_package().await
+    }
+    
+    async fn create_group(&self, config: NostrGroupConfigData) -> Result<GroupCreationResult> {
+        self.create_group(config).await
+    }
+    
+    async fn process_welcome(&self, welcome_data: &[u8]) -> Result<JoinGroupResult> {
+        self.process_welcome(welcome_data).await
+    }
+    
+    async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
+        self.send_message(group_id, content).await
+    }
+    
+    async fn decrypt_message(&self, group_id: &[u8], ciphertext: &[u8]) -> Result<DecryptionResult> {
+        self.decrypt_message(group_id, ciphertext).await
+    }
+    
+    async fn add_members(&self, group_id: &[u8], key_packages: Vec<(PublicKey, Vec<u8>)>) -> Result<UpdateGroupResult> {
+        self.add_members(group_id, key_packages).await
+    }
+    
+    async fn remove_member(&self, group_id: &[u8], member: &PublicKey) -> Result<UpdateGroupResult> {
+        self.remove_member(group_id, member).await
+    }
+    
+    async fn update_group(&self, group_id: &[u8], config: NostrGroupConfigData) -> Result<UpdateGroupResult> {
+        self.update_group(group_id, config).await
+    }
+    
+    async fn leave_group(&self, group_id: &[u8]) -> Result<()> {
+        self.leave_group(group_id).await
+    }
+    
+    async fn get_group_metadata(&self, group_id: &[u8]) -> Result<NostrGroupDataExtension> {
+        self.get_group_metadata(group_id).await
+    }
+    
+    async fn get_group_members(&self, group_id: &[u8]) -> Result<Vec<(PublicKey, LeafNodeIndex)>> {
+        self.get_group_members(group_id).await
+    }
+    
+    async fn list_groups(&self) -> Result<Vec<Vec<u8>>> {
+        self.list_groups().await
+    }
+    
+    async fn load_group(&self, group_id: &[u8]) -> Result<Option<MlsGroupState>> {
+        self.load_group(group_id).await
+    }
+    
+    async fn process_commit(&self, group_id: &[u8], commit_data: &[u8]) -> Result<()> {
+        self.process_commit(group_id, commit_data).await
     }
 }

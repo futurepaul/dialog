@@ -139,8 +139,9 @@ pub async fn inspect_db(storage: &CliStorage, kinds: Option<Vec<u16>>, details: 
         filter = filter.show_details();
     }
     
-    // Use the inspect_storage method via mls_service
-    storage.mls_service.store().inspect_storage(Some(filter))
+    // Use the inspect_storage method via dialog_lib
+    let dialog_lib = storage.dialog_lib()?;
+    dialog_lib.store().inspect_storage(Some(filter))
         .map_err(|e| CliError::Storage(e.into()))?;
     
     Ok(())
@@ -166,7 +167,8 @@ pub async fn export_events_json(storage: &CliStorage, output: Option<&str>, kind
     }
     
     // Export events
-    let json = storage.mls_service.store().export_events_json(Some(filter))
+    let dialog_lib = storage.dialog_lib()?;
+    let json = dialog_lib.store().export_events_json(Some(filter))
         .map_err(|e| CliError::Storage(e.into()))?;
     
     if let Some(output_path) = output {

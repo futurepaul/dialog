@@ -8,26 +8,21 @@ use std::time::Duration;
 pub async fn subscribe_and_wait(
     client: &Client,
     filter: Filter,
-    wait_duration: Duration,
+    _wait_duration: Duration,
 ) -> Result<Vec<Event>, CliError> {
     // Create a unique subscription ID
-    let sub_id = SubscriptionId::generate();
+    let _sub_id = SubscriptionId::generate();
     
-    // Subscribe with the filter
-    client.subscribe_with_id(sub_id.clone(), filter.clone(), None).await
-        .map_err(|e| CliError::General(format!("Failed to subscribe: {}", e)))?;
+    // Fetch events with timeout
+    let timeout = std::time::Duration::from_secs(10);
+    let events = client.fetch_events(filter, timeout).await
+        .map_err(|e| CliError::General(format!("Failed to fetch events: {}", e)))?;
     
-    // Wait for the specified duration
-    tokio::time::sleep(wait_duration).await;
+    // Convert to vec and sort by timestamp to get the newest key package
+    let mut events_vec: Vec<_> = events.into_iter().collect();
+    events_vec.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     
-    // Query the local database for results
-    let events = client.database().query(filter).await
-        .map_err(|e| CliError::General(format!("Failed to query events: {}", e)))?;
-    
-    // Unsubscribe to clean up
-    client.unsubscribe(&sub_id).await;
-    
-    Ok(events.into_iter().collect())
+    Ok(events_vec)
 }
 
 /// Subscribe and wait for a single event (like a profile)
@@ -35,9 +30,9 @@ pub async fn subscribe_and_wait(
 pub async fn subscribe_and_get_one(
     client: &Client,
     filter: Filter,
-    wait_duration: Duration,
+    _wait_duration: Duration,
 ) -> Result<Option<Event>, CliError> {
-    let events = subscribe_and_wait(client, filter, wait_duration).await?;
+    let events = subscribe_and_wait(client, filter, _wait_duration).await?;
     Ok(events.into_iter().next())
 }
 

@@ -13,6 +13,7 @@ heed = "0.20"
 hex = "0.4.3"
 nostr.workspace = true
 dialog_mls.workspace = true
+dialog_mls_sql = { path = "../dialog_mls_sql" }
 nostr-sdk.workspace = true
 openmls_basic_credential = { path = "../openmls-fork/basic_credential" }
 openmls = { path = "../openmls-fork/openmls" }

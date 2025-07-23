@@ -57,7 +57,6 @@ pub enum SelectionMode {
     },
 }
 
-#[derive(Debug)]
 pub struct App {
     pub mode: AppMode,
     pub text_area: TextArea<'static>,

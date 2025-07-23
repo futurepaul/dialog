@@ -9,6 +9,7 @@ use nostr::{PublicKey, UnsignedEvent};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::types::Ciphersuite;
+use openmls_traits::storage::StorageProvider;
 
 pub mod constants;
 pub mod crypto_provider;
@@ -16,6 +17,7 @@ pub mod error;
 pub mod extension;
 pub mod groups;
 pub mod key_packages;
+pub mod welcome_types;
 #[cfg(test)]
 mod test_serde;
 #[cfg(test)]
@@ -26,6 +28,7 @@ pub use crypto_provider::{DialogMlsProvider, MemoryDialogMlsProvider};
 pub use error::Error;
 pub use extension::NostrGroupDataExtension;
 pub use key_packages::KeyPackageResult;
+pub use welcome_types::{ProcessedWelcome, ProcessedWelcomeState, WelcomePreview, WelcomeState, Welcome, Timestamp};
 
 /// Result type for Dialog MLS operations
 pub type Result<T> = std::result::Result<T, Error>;
@@ -34,6 +37,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct DialogMls<P: openmls_traits::OpenMlsProvider> {
     ciphersuite: Ciphersuite,
     provider: P,
+    processed_welcome_store: std::sync::RwLock<welcome_types::ProcessedWelcomeStore>,
 }
 
 /// Type alias for the default MemoryStorage-based DialogMls
@@ -47,6 +51,10 @@ pub struct MlsGroupState {
     pub serialized_group: Vec<u8>, // Serialized MlsGroup
     pub epoch: u64,
     pub exporter_secrets: BTreeMap<u64, Vec<u8>>,
+    /// Public key bytes of our signature keypair for this group (ensures signature continuity)
+    pub our_signature_public_key: Vec<u8>,
+    /// Signature scheme used by our keypair
+    pub our_signature_scheme: u16,
 }
 
 /// Operations return both results and state updates
@@ -100,12 +108,16 @@ pub struct NostrGroupConfigData {
     pub image_key: Option<Vec<u8>>,
 }
 
-impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> DialogMls<P> {
+impl<P: openmls_traits::OpenMlsProvider> DialogMls<P> 
+where
+    P::CryptoProvider: openmls::prelude::OpenMlsCrypto,
+{
     /// Create a new DialogMls instance with custom provider
     pub fn with_provider(ciphersuite: Ciphersuite, provider: P) -> Self {
         Self {
             ciphersuite,
             provider,
+            processed_welcome_store: std::sync::RwLock::new(welcome_types::ProcessedWelcomeStore::new()),
         }
     }
 
@@ -119,8 +131,8 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> Dialo
         self.ciphersuite
     }
 
-    /// Export group state from an MlsGroup
-    pub fn export_group_state(&self, group: &MlsGroup) -> Result<MlsGroupState> {
+    /// Export group state from an MlsGroup with signature keypair
+    pub fn export_group_state_with_keypair(&self, group: &MlsGroup, signature_keypair: &SignatureKeyPair) -> Result<MlsGroupState> {
         let group_id = group.group_id().to_vec();
         let epoch = group.epoch().as_u64();
         
@@ -132,7 +144,7 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> Dialo
         
         // Export current epoch secret for later use
         let mut exporter_secrets = BTreeMap::new();
-        if let Ok(secret) = group.export_secret(&self.provider, "Dialog MLS", &[], 32) {
+        if let Ok(secret) = group.export_secret(self.provider.crypto(), "Dialog MLS", &[], 32) {
             exporter_secrets.insert(epoch, secret);
         }
 
@@ -141,6 +153,40 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> Dialo
             serialized_group,
             epoch,
             exporter_secrets,
+            our_signature_public_key: signature_keypair.to_public_vec(),
+            our_signature_scheme: signature_keypair.signature_scheme() as u16,
+        })
+    }
+
+    /// Export group state from an MlsGroup (legacy method, loads keypair from storage)
+    pub fn export_group_state(&self, group: &MlsGroup) -> Result<MlsGroupState> {
+        let group_id = group.group_id().to_vec();
+        let epoch = group.epoch().as_u64();
+        
+        // For OpenMLS 0.6, we need to use the storage API to export the group
+        let serialized_group = self.serialize_group_for_storage(group)?;
+        
+        // Export current epoch secret for later use
+        let mut exporter_secrets = BTreeMap::new();
+        if let Ok(secret) = group.export_secret(self.provider.crypto(), "Dialog MLS", &[], 32) {
+            exporter_secrets.insert(epoch, secret);
+        }
+
+        // Get our own leaf and extract signature key information
+        let own_leaf = group.own_leaf_node()
+            .ok_or_else(|| Error::GenericStorageError("Could not get own leaf from group".to_string()))?;
+        let signature_key = own_leaf.signature_key();
+        
+        // Get the signature scheme from the ciphersuite (correct OpenMLS API)
+        let signature_scheme = group.ciphersuite().signature_algorithm();
+
+        Ok(MlsGroupState {
+            group_id,
+            serialized_group,
+            epoch,
+            exporter_secrets,
+            our_signature_public_key: signature_key.as_slice().to_vec(),
+            our_signature_scheme: signature_scheme as u16,
         })
     }
 
@@ -293,6 +339,33 @@ impl<P: openmls_traits::OpenMlsProvider + openmls::prelude::OpenMlsCrypto> Dialo
             signature_key: signature_keypair.public().into(),
         })
     }
+
+    /// Load signature keypair from storage using the public key reference
+    pub fn load_signature_keypair(&self, _public_key_ref: &[u8]) -> Result<SignatureKeyPair> {
+        // This method is not used in our current implementation
+        // Instead, we use the group's own_signature_keypair() method directly
+        Err(Error::GenericStorageError(
+            "Use group.own_signature_keypair() instead of this method".to_string()
+        ))
+    }
+
+    /// Get all failed welcome processing attempts for debugging
+    pub fn get_failed_welcome_attempts(&self) -> Vec<ProcessedWelcome> {
+        if let Ok(store) = self.processed_welcome_store.read() {
+            store.get_failed_attempts().into_iter().cloned().collect()
+        } else {
+            vec![]
+        }
+    }
+
+    /// Check if a welcome has been processed before
+    pub fn is_welcome_processed(&self, event_id: &nostr::EventId) -> bool {
+        if let Ok(store) = self.processed_welcome_store.read() {
+            store.is_processed(event_id)
+        } else {
+            false
+        }
+    }
 }
 
 impl MemoryDialogMls {
@@ -301,6 +374,7 @@ impl MemoryDialogMls {
         Self {
             ciphersuite: DEFAULT_CIPHERSUITE,
             provider: MemoryDialogMlsProvider::new(),
+            processed_welcome_store: std::sync::RwLock::new(welcome_types::ProcessedWelcomeStore::new()),
         }
     }
 
@@ -309,6 +383,7 @@ impl MemoryDialogMls {
         Self {
             ciphersuite,
             provider: MemoryDialogMlsProvider::new(),
+            processed_welcome_store: std::sync::RwLock::new(welcome_types::ProcessedWelcomeStore::new()),
         }
     }
     
