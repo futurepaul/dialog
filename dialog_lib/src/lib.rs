@@ -718,11 +718,128 @@ impl DialogLib {
     }
     
     /// Fetch messages for a conversation
-    pub async fn fetch_messages(&self, _group_id: &GroupId) -> Result<MessageFetchResult> {
-        // TODO: Implement message fetching
+    pub async fn fetch_messages(&self, group_id: &GroupId) -> Result<MessageFetchResult> {
+        use crate::types::Message;
+        use crate::event_kinds;
+        use nostr::{SingleLetterTag, Alphabet};
+        use nostr::base64::Engine;
+        
+        debug_log!("Fetching messages for group: {}", hex::encode(group_id));
+        
+        // Build filter for group messages - need to handle both memory and SQLite backends
+        // Memory backend uses Kind::PrivateDirectMessage (4) with base64 encoding
+        // SQLite backend uses Kind::Custom(10553) with hex encoding
+        let filter = Filter::new()
+            .kinds(vec![
+                Kind::PrivateDirectMessage,  // Memory backend (4)
+                Kind::Custom(10553),         // SQLite backend  
+                event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
+            ])
+            .custom_tag(
+                SingleLetterTag::lowercase(Alphabet::H), 
+                hex::encode(group_id)
+            )
+            .limit(50); // Reasonable default limit
+        
+        debug_log!("Querying events with filter: kinds=[4,10553,445], h-tag={}", hex::encode(group_id));
+        
+        // Query events from local storage
+        let events = match self.store.query_events(filter).await {
+            Ok(events) => events,
+            Err(e) => {
+                debug_log!("Failed to query events: {}", e);
+                return Ok(MessageFetchResult {
+                    messages: Vec::new(),
+                    has_more: false,
+                });
+            }
+        };
+        
+        debug_log!("Found {} potential message events", events.len());
+        
+        let mut messages = Vec::new();
+        
+        // Process each event and attempt to decrypt
+        for event in events {
+            debug_log!("Processing event {} (kind: {})", event.id, event.kind);
+            
+            // Decode the ciphertext based on the event kind
+            let ciphertext = if event.kind == Kind::PrivateDirectMessage {
+                // Memory backend: base64 encoded
+                match nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        debug_log!("Failed to decode base64 content from event {}: {}", event.id, e);
+                        continue;
+                    }
+                }
+            } else if event.kind == Kind::Custom(10553) {
+                // SQLite backend: hex encoded
+                match hex::decode(&event.content) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        debug_log!("Failed to decode hex content from event {}: {}", event.id, e);
+                        continue;
+                    }
+                }
+            } else if event.kind == event_kinds::MLS_GROUP_MESSAGE {
+                // Standard MLS: try hex first, then base64
+                if let Ok(data) = hex::decode(&event.content) {
+                    data
+                } else if let Ok(data) = nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
+                    data
+                } else {
+                    debug_log!("Failed to decode content from MLS event {}", event.id);
+                    continue;
+                }
+            } else {
+                debug_log!("Unexpected event kind {} for event {}", event.kind, event.id);
+                continue;
+            };
+            
+            debug_log!("Decoded {} bytes of ciphertext from event {}", ciphertext.len(), event.id);
+            
+            // Attempt to decrypt the message using the MLS service
+            match self.mls_service.decrypt_message(group_id, &ciphertext).await {
+                Ok(decryption_result) => {
+                    debug_log!("Successfully decrypted message from event {}", event.id);
+                    
+                    // Convert decrypted content to string
+                    let content = match String::from_utf8(decryption_result.plaintext) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            debug_log!("Failed to convert decrypted content to UTF-8 for event {}: {}", event.id, e);
+                            continue;
+                        }
+                    };
+                    
+                    // Create message object
+                    let message = Message {
+                        sender: decryption_result.sender,
+                        content: content.clone(),
+                        timestamp: event.created_at.as_u64() as i64,
+                        id: Some(event.id.to_hex()),
+                    };
+                    
+                    debug_log!("Added message from {}: {}", message.sender.to_hex(), content);
+                    messages.push(message);
+                }
+                Err(e) => {
+                    debug_log!("Failed to decrypt message from event {}: {}", event.id, e);
+                    // Don't fail the entire operation for one bad message
+                    continue;
+                }
+            }
+        }
+        
+        // Sort messages by timestamp (oldest first)
+        messages.sort_by_key(|msg| msg.timestamp);
+        
+        debug_log!("Successfully retrieved {} decrypted messages for group", messages.len());
+        
         Ok(MessageFetchResult {
-            messages: Vec::new(),
-            has_more: false,
+            messages,
+            has_more: false, // TODO: Implement pagination if needed
         })
     }
     

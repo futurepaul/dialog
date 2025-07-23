@@ -49,23 +49,24 @@ echo "🔍 Getting Bob's identity..."
 BOB_IDENTITY=$(DIALOG_PATH=/tmp/bob_dialog DIALOG_SECRET_KEY="$BOB_SECRET" cargo run --bin dialog_cli -- get-pubkey | head -1)
 echo "Bob's identity: $BOB_IDENTITY"
 
-# Step 5: Alice adds Bob to the group
+# Step 5: Get group ID from Alice (for add-members)
+echo "🔍 Getting group ID for member addition..."
+ADD_GROUP_ID=$(DIALOG_PATH=/tmp/alice_dialog DIALOG_SECRET_KEY="$ALICE_SECRET" cargo run --bin dialog_cli -- list-groups | head -1)
+echo "Add Group ID: $ADD_GROUP_ID"
+
+# Step 6: Alice adds Bob to the group
 echo "➕ Alice adding Bob to group..."
 DIALOG_PATH=/tmp/alice_dialog DIALOG_SECRET_KEY="$ALICE_SECRET" cargo run --bin dialog_cli -- add-members \
+  --group-id "$ADD_GROUP_ID" \
   --members "$BOB_IDENTITY"
 
-# Step 6: Bob checks for invites (this shows the group ID)
+# Step 7: Bob checks for invites (this shows the group ID)
 echo "📨 Bob checking for invites..."
 DIALOG_PATH=/tmp/bob_dialog DIALOG_SECRET_KEY="$BOB_SECRET" cargo run --bin dialog_cli -- list-invites
 
-# Step 7: Get group ID from Alice (in real usage, Bob would copy from list-invites)
-echo "🔍 Getting group ID for invite acceptance..."
-GROUP_ID=$(DIALOG_PATH=/tmp/alice_dialog DIALOG_SECRET_KEY="$ALICE_SECRET" cargo run --bin dialog_cli -- list-groups | head -1)
-echo "Group ID: $GROUP_ID"
-
-# Step 8: Bob accepts the invitation using the group ID
+# Step 8: Bob accepts the invitation using the group ID from add-members
 echo "✅ Bob accepting invitation..."
-DIALOG_PATH=/tmp/bob_dialog DIALOG_SECRET_KEY="$BOB_SECRET" cargo run --bin dialog_cli -- accept-invite --group-id "$GROUP_ID"
+DIALOG_PATH=/tmp/bob_dialog DIALOG_SECRET_KEY="$BOB_SECRET" cargo run --bin dialog_cli -- accept-invite --group-id "$ADD_GROUP_ID"
 
 # Step 9: Verify both can see the group
 echo "📋 Alice's groups:"
@@ -79,20 +80,20 @@ echo "💬 Testing messaging functionality..."
 
 echo "📤 Alice sending message..."
 DIALOG_PATH=/tmp/alice_dialog DIALOG_SECRET_KEY="$ALICE_SECRET" cargo run --bin dialog_cli -- send-message \
-  --group-id "$GROUP_ID" \
+  --group-id "$ADD_GROUP_ID" \
   --message "Hello Bob! This is a test message from Alice."
 
 echo "📥 Bob checking for messages..."
 DIALOG_PATH=/tmp/bob_dialog DIALOG_SECRET_KEY="$BOB_SECRET" cargo run --bin dialog_cli -- fetch-messages \
-  --group-id "$GROUP_ID"
+  --group-id "$ADD_GROUP_ID"
 
 echo "📤 Bob replying..."
 DIALOG_PATH=/tmp/bob_dialog DIALOG_SECRET_KEY="$BOB_SECRET" cargo run --bin dialog_cli -- send-message \
-  --group-id "$GROUP_ID" \
+  --group-id "$ADD_GROUP_ID" \
   --message "Hi Alice! Got your message. Bob here!"
 
 echo "📥 Alice checking for Bob's reply..."
 DIALOG_PATH=/tmp/alice_dialog DIALOG_SECRET_KEY="$ALICE_SECRET" cargo run --bin dialog_cli -- fetch-messages \
-  --group-id "$GROUP_ID"
+  --group-id "$ADD_GROUP_ID"
 
 echo "✨ Messaging speedrun test complete!"
