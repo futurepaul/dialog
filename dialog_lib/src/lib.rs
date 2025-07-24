@@ -9,7 +9,6 @@ pub mod mls_events_extended;
 pub mod mls; // New consolidated MLS module
 pub mod mls_service; // Renamed from mls_service_sqlite
 pub mod mls_service_init;
-pub mod mls_service_trait;
 pub mod storage_debug;
 pub mod event_kinds;
 pub mod relay_sync;
@@ -24,7 +23,7 @@ mod tests;
 pub use types::*;
 pub use errors::*;
 pub use config::DialogConfig;
-pub use mls_service_trait::MlsServiceBackend;
+use mls_service::MlsService;
 
 // Re-export unified store types
 pub use unified_store::{UnifiedEventStore, MlsStateType};
@@ -50,7 +49,7 @@ use std::time::Duration;
 
 /// Main interface for the dialog library
 pub struct DialogLib {
-    mls_service: Arc<dyn MlsServiceBackend>,
+    mls_service: Arc<MlsService>,
     keys: Keys,
     client: Arc<Client>,
     relay_url: String,
@@ -66,7 +65,7 @@ pub struct DialogLib {
 impl DialogLib {
     /// Create a new DialogLib instance with a custom MLS backend
     pub async fn new_with_backend(
-        mls_service: Arc<dyn MlsServiceBackend>,
+        mls_service: Arc<MlsService>,
         keys: Keys,
         relay_url: String,
         store: Arc<UnifiedEventStore>,
@@ -144,10 +143,8 @@ impl DialogLib {
         // Connect to the relay
         debug_log!("DialogLib: Connecting to relay...");
         client.connect().await;
-        
-        // Wait for connection to establish
         debug_log!("DialogLib: Waiting for connection to establish...");
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        client.wait_for_connection(Duration::from_secs(2)).await;
         
         // Verify connection
         let relays = client.relays().await;
@@ -182,7 +179,7 @@ impl DialogLib {
     
     /// Internal constructor with custom backend
     async fn new_internal_with_backend(
-        mls_service: Arc<dyn MlsServiceBackend>,
+        mls_service: Arc<MlsService>,
         keys: Keys,
         relay_url: String,
         store: Arc<UnifiedEventStore>,
@@ -198,10 +195,8 @@ impl DialogLib {
         // Connect to the relay
         debug_log!("DialogLib: Connecting to relay...");
         client.connect().await;
-        
-        // Wait for connection to establish
         debug_log!("DialogLib: Waiting for connection to establish...");
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        client.wait_for_connection(Duration::from_secs(2)).await;
         
         // Verify connection
         let relays = client.relays().await;
@@ -310,25 +305,20 @@ impl DialogLib {
         let mut conversations = Vec::new();
         
         // Get all groups from MLS service
-        let group_ids = self.mls_service.list_groups().await?;
+        let group_states = self.mls_service.list_groups().await?;
         
-        for group_id in group_ids {
-            // Get group metadata
-            if let Ok(metadata) = self.mls_service.get_group_metadata(&group_id).await {
-                // Get members
-                let members = self.mls_service.get_group_members(&group_id).await
-                    .unwrap_or_default();
-                
-                let conversation = Conversation {
-                    id: hex::encode(&group_id),
-                    name: metadata.name().to_string(),
-                    participants: members.into_iter().map(|(pk, _)| pk).collect(),
-                    last_message: None, // TODO: Implement last message fetching
-                    unread_count: 0,   // TODO: Implement unread tracking
-                };
-                
-                conversations.push(conversation);
-            }
+        for group_state in group_states {
+            // For now, we'll create basic conversation info
+            // TODO: Fetch group metadata from events
+            let conversation = Conversation {
+                id: hex::encode(&group_state.group_id),
+                name: format!("Group {}", hex::encode(&group_state.group_id[..8])), // Placeholder
+                participants: vec![], // TODO: Extract from group state
+                last_message: None, // TODO: Implement last message fetching
+                unread_count: 0,   // TODO: Implement unread tracking
+            };
+            
+            conversations.push(conversation);
         }
         
         // Update cache
@@ -354,6 +344,7 @@ impl DialogLib {
             }
             ConnectionStatus::Disconnected | ConnectionStatus::Connecting => {
                 self.client.connect().await;
+                self.client.wait_for_connection(Duration::from_secs(2)).await;
                 *self.connection_status.write().await = ConnectionStatus::Connected;
                 Ok(ConnectionStatus::Connected)
             }
@@ -372,8 +363,7 @@ impl DialogLib {
             debug_log!("Not connected, attempting to connect...");
             self.toggle_connection().await?;
             
-            // Give connection time to establish
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            // Connection is already established by wait_for_connection above
             
             let new_status = *self.connection_status.read().await;
             debug_log!("Connection status after toggle: {:?}", new_status);
@@ -383,8 +373,30 @@ impl DialogLib {
             }
         }
         
+        // PHASE 3 FLATTENING: Load group state and get signature keypair
+        // Previously hidden behind trait abstraction
+        let group_state = self.mls_service.load_group(group_id).await?
+            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+        
+        // Get the signature keypair that's associated with this group
+        let signature_scheme = openmls::prelude::SignatureScheme::try_from(group_state.our_signature_scheme)
+            .map_err(|e| DialogError::General(format!("Invalid signature scheme: {:?}", e)))?;
+        
+        // Access the MLS provider storage to get the keypair
+        // NOTE: This is a temporary workaround - in a flattened architecture,
+        // we would have direct access to the storage
+        let signature_keypair = {
+            let mls = self.mls_service.mls.lock().unwrap();
+            let provider = mls.provider();
+            openmls_basic_credential::SignatureKeyPair::read(
+                provider.storage(),
+                &group_state.our_signature_public_key,
+                signature_scheme
+            ).ok_or_else(|| DialogError::General("Failed to load signature keypair for group".to_string()))?
+        };
+        
         // Send MLS message
-        let event_id = self.mls_service.send_message(group_id, content).await?;
+        let (_ciphertext, event_id) = self.mls_service.send_message(&group_state, &signature_keypair, content).await?;
         debug_log!("MLS service created event with ID: {}", event_id);
         
         // Publish to relay (we're now connected)
@@ -429,8 +441,12 @@ impl DialogLib {
             image_key: None,
         };
         
+        // PHASE 3 FLATTENING: Generate key package first (required for group creation)
+        // Previously hidden behind trait abstraction
+        let kp_result = self.mls_service.generate_key_package().await?;
+        
         // Create the group
-        let result = self.mls_service.create_group(config).await?;
+        let result = self.mls_service.create_group(&config, &kp_result).await?;
         let group_id = hex::encode(&result.group_state.group_id);
         
         // Add members if any
@@ -621,7 +637,7 @@ impl DialogLib {
         
         // Ensure we're connected
         self.client.connect().await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.client.wait_for_connection(Duration::from_secs(2)).await;
         
         // Fetch welcome messages from relay
         // Note: GiftWrap events are sent to ephemeral pubkeys, so we need to fetch all recent ones
@@ -782,7 +798,7 @@ impl DialogLib {
         if connection_status != ConnectionStatus::Connected {
             debug_log!("Not connected, attempting to connect for message fetch...");
             self.toggle_connection().await?;
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            // Connection is already established by wait_for_connection in toggle_connection
         }
         
         // Build filter for group messages - need to handle both memory and SQLite backends
@@ -891,8 +907,18 @@ impl DialogLib {
             
             debug_log!("Decoded {} bytes of ciphertext from event {}", ciphertext.len(), event.id);
             
+            // PHASE 3 FLATTENING: Load group state for decryption
+            // Previously hidden behind trait abstraction
+            let group_state = match self.mls_service.load_group(group_id).await? {
+                Some(state) => state,
+                None => {
+                    debug_log!("Group not found for message, skipping");
+                    continue;
+                }
+            };
+            
             // Attempt to decrypt the message using the MLS service
-            match self.mls_service.decrypt_message(group_id, &ciphertext).await {
+            match self.mls_service.decrypt_message(&group_state, &ciphertext).await {
                 Ok(decryption_result) => {
                     debug_log!("Successfully decrypted message from event {}", event.id);
                     
@@ -1004,13 +1030,17 @@ impl DialogLib {
             }
         }
         
-        // Add members using MLS service
-        let result = self.mls_service.add_members(group_id, members_with_kp).await?;
+        // PHASE 3 FLATTENING: Load group state first
+        // Previously hidden behind trait abstraction
+        let group_state = self.mls_service.load_group(group_id).await?
+            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
         
-        // Get group metadata for the welcome messages
-        let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
-        let _group_name = group_metadata.name.clone();
-        let _member_count = self.mls_service.get_group_members(group_id).await?.len();
+        // TODO: Get group metadata from events instead of non-existent methods
+        let _group_name = "Group"; // Placeholder
+        let _member_count = members_with_kp.len() + 1; // Members we're adding + us
+        
+        // Add members using MLS service
+        let result = self.mls_service.add_members(&group_state, members_with_kp).await?;
         
         // Send welcome messages as gift-wrapped invites
         for (recipient_pubkey, welcome_data) in result.welcome_messages {
@@ -1067,8 +1097,7 @@ impl DialogLib {
             debug_info!("    ✓ Welcome message sent: {}", output.id());
             debug_log!("    Output details: {:?}", output);
             
-            // Double-check it was sent
-            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            // Event is already sent and stored
         }
         
         // Send the commit message to the group

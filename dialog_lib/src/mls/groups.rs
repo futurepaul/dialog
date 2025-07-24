@@ -273,7 +273,6 @@ where
         
         // CRITICAL DEBUG: Check if we need to wait for storage operations
         println!("DEBUG: Checking if storage might have pending operations...");
-        std::thread::sleep(std::time::Duration::from_millis(10)); // Small delay to test race condition
         
         // Let's try to see what key packages are available in storage
         println!("DEBUG: Checking provider crypto capabilities...");
@@ -347,8 +346,7 @@ where
         println!("DEBUG: Storage provider: {:?}", std::any::type_name_of_val(self.provider.storage()));
         
         // Check if this is a timing issue
-        println!("DEBUG: Attempting small delay before StagedWelcome creation...");
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        println!("DEBUG: About to create StagedWelcome...");
         
         // Create staged welcome with detailed error logging - FINAL ATTEMPT
         let staged_welcome = StagedWelcome::new_from_welcome(

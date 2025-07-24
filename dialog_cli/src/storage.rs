@@ -208,9 +208,7 @@ impl CliStorage {
         
         // Connect to all relays
         client.connect().await;
-        
-        // Wait for connection to establish
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        client.wait_for_connection(Duration::from_secs(2)).await;
         
         // Verify connection
         let relays_after = client.relays().await;

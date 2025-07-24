@@ -4,6 +4,7 @@
 //! synced to relays, preventing accidental exposure of private key material.
 
 use std::sync::Arc;
+use std::time::Duration;
 use nostr_sdk::prelude::*;
 use crate::{UnifiedEventStore, Result, DialogError, debug_log};
 use crate::event_kinds;
@@ -178,6 +179,8 @@ impl RelaySync {
     /// Connect to all configured relays
     pub async fn connect(&self) -> Result<()> {
         self.client.connect().await;
+        debug_log!("Connecting to all relays...");
+        self.client.wait_for_connection(Duration::from_secs(2)).await;
         let relay_count = self.client.relays().await.len();
         debug_log!("Connected to {} relays", relay_count);
         Ok(())

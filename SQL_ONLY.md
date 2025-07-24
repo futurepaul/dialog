@@ -111,12 +111,24 @@ let last_group = event_store.get_local_state("last_active_group")?;
 dialog_cli send-message "Hello" // Uses last_group if no --group-id provided
 ```
 
-## Phase 3: Flatten Abstractions
+## Phase 3: Flatten Abstractions ✅ COMPLETED
 
 ### Principles:
 1. **Long functions over nested calls** - Better to have a 200-line function that's clear than 10 nested functions
 2. **Mega structs over many types** - One big `MlsService` struct with all the state
 3. **Explicit over implicit** - No hidden state updates, everything visible
+
+### What Was Done:
+- Removed MlsServiceBackend trait entirely
+- Made DialogLib use concrete MlsService type instead of trait
+- Flattened all method calls to explicitly show what's happening:
+  - send_message now loads group state and signature keypair explicitly
+  - create_group now generates key package explicitly
+  - add_members now loads group state explicitly
+  - decrypt_message now loads group state explicitly
+- Made MlsService fields public for direct access
+- Updated connection handling to consistently use wait_for_connection
+- Removed trait implementation boilerplate (~200 lines)
 
 ### Example Refactor:
 

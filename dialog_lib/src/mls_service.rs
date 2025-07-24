@@ -5,27 +5,20 @@
 
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
-use async_trait::async_trait;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, TagKind, Timestamp};
-use crate::{Result, UnifiedEventStore, debug_log, DialogError, MlsServiceBackend};
+use crate::{Result, UnifiedEventStore, debug_log, DialogError};
 use crate::mls::{
     SqliteDialogMls, KeyPackageResult as SqlKeyPackageResult,
     GroupCreationResult as SqlGroupCreationResult, UpdateGroupResult as SqlUpdateGroupResult,
     DecryptionResult as SqlDecryptionResult, JoinGroupResult as SqlJoinGroupResult
 };
-use crate::mls::{
-    NostrGroupConfigData, GroupCreationResult, KeyPackageResult,
-    DecryptionResult, JoinGroupResult, UpdateGroupResult, MlsGroupState,
-    extension::NostrGroupDataExtension
-};
-use openmls::prelude::LeafNodeIndex;
 
 /// MLS Service that bridges our MLS implementation and storage
 pub struct MlsService {
-    mls: Arc<Mutex<SqliteDialogMls>>,
-    store: Arc<UnifiedEventStore>,
-    keys: Keys,
-    db_path: PathBuf,
+    pub mls: Arc<Mutex<SqliteDialogMls>>,
+    pub store: Arc<UnifiedEventStore>,
+    pub keys: Keys,
+    pub db_path: PathBuf,
 }
 
 impl std::fmt::Debug for MlsService {
@@ -315,224 +308,5 @@ impl MlsService {
         
         debug_log!("MlsService: Found {} groups", groups.len());
         Ok(groups)
-    }
-}
-
-/// Implementation of MlsServiceBackend trait for MlsService
-#[async_trait]
-impl MlsServiceBackend for MlsService {
-    async fn generate_key_package(&self) -> Result<KeyPackageResult> {
-        let sql_result = self.generate_key_package().await?;
-        
-        // Convert SQL result to dialog_mls result
-        Ok(KeyPackageResult {
-            serialized_key_package: sql_result.serialized_key_package,
-            signature_keypair: sql_result.signature_keypair,
-            key_package: sql_result.key_package,
-        })
-    }
-    
-    async fn create_group(&self, config: NostrGroupConfigData) -> Result<GroupCreationResult> {
-        println!("DEBUG: SQLite trait create_group called for: {}", config.name);
-        // Generate key package first (SQLite service requires it)
-        let kp_result = self.generate_key_package().await?;
-        
-        // Convert to SQL config type
-        let sql_config = crate::mls::NostrGroupConfigData {
-            name: config.name,
-            description: config.description,
-            admins: config.admins,
-            relays: config.relays,
-            image_url: config.image_url,
-            image_key: config.image_key,
-        };
-        
-        let sql_result = self.create_group(&sql_config, &kp_result).await?;
-        
-        // Cache the group state so list_groups can find it
-        println!("DEBUG: SQLite caching group state for group_id: {}", hex::encode(&sql_result.group_state.group_id));
-        self.store.cache_mls_state(
-            &sql_result.group_state.group_id,
-            crate::unified_store::MlsStateType::GroupStateCache,
-            sql_result.group_state.serialized_group.clone()
-        ).await?;
-        println!("DEBUG: SQLite group state cached successfully");
-        
-        // Convert SQL result to dialog_mls result
-        Ok(GroupCreationResult {
-            group_state: MlsGroupState {
-                group_id: sql_result.group_state.group_id,
-                serialized_group: sql_result.group_state.serialized_group,
-                epoch: sql_result.group_state.epoch,
-                exporter_secrets: sql_result.group_state.exporter_secrets,
-                our_signature_public_key: sql_result.group_state.our_signature_public_key,
-                our_signature_scheme: sql_result.group_state.our_signature_scheme,
-            },
-            welcome_messages: vec![], // SQLite doesn't return these from create_group
-            group_info_event: nostr::UnsignedEvent {
-                id: None,
-                pubkey: self.keys.public_key(),
-                created_at: nostr::Timestamp::now(),
-                kind: nostr::Kind::Custom(104),
-                tags: nostr::Tags::new(),
-                content: String::new(),
-            }
-        })
-    }
-    
-    async fn process_welcome(&self, welcome_data: &[u8]) -> Result<JoinGroupResult> {
-        let sql_result = self.process_welcome(welcome_data).await?;
-        
-        // Convert SQL result to dialog_mls result
-        Ok(JoinGroupResult {
-            group_state: MlsGroupState {
-                group_id: sql_result.group_state.group_id,
-                serialized_group: sql_result.group_state.serialized_group,
-                epoch: sql_result.group_state.epoch,
-                exporter_secrets: sql_result.group_state.exporter_secrets,
-                our_signature_public_key: sql_result.group_state.our_signature_public_key,
-                our_signature_scheme: sql_result.group_state.our_signature_scheme,
-            },
-            group_metadata: NostrGroupDataExtension {
-                nostr_group_id: sql_result.group_metadata.nostr_group_id,
-                name: sql_result.group_metadata.name,
-                description: sql_result.group_metadata.description,
-                admins: sql_result.group_metadata.admins.into_iter().collect(),
-                relays: sql_result.group_metadata.relays.into_iter().collect(),
-                image_url: sql_result.group_metadata.image_url,
-                image_key: sql_result.group_metadata.image_key,
-            }
-        })
-    }
-    
-    async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        // Load the group state first
-        let group_state = self.load_group(group_id).await?
-            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
-        
-        // Get the signature keypair that's associated with this group
-        let signature_scheme = openmls::prelude::SignatureScheme::try_from(group_state.our_signature_scheme)
-            .map_err(|e| crate::DialogError::General(format!("Invalid signature scheme: {:?}", e)))?;
-        let signature_keypair = openmls_basic_credential::SignatureKeyPair::read(
-            self.mls.lock().unwrap().provider().storage(),
-            &group_state.our_signature_public_key,
-            signature_scheme
-        ).ok_or_else(|| crate::DialogError::General("Failed to load signature keypair for group".to_string()))?;
-        
-        let (_ciphertext, event_id) = MlsService::send_message(self, &group_state, &signature_keypair, content).await?;
-        
-        Ok(event_id)
-    }
-    
-    async fn decrypt_message(&self, group_id: &[u8], ciphertext: &[u8]) -> Result<DecryptionResult> {
-        // Load the group state first
-        let group_state = self.load_group(group_id).await?
-            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
-        
-        let sql_result = MlsService::decrypt_message(self, &group_state, ciphertext).await?;
-        
-        // Convert SQL result to dialog_mls result
-        Ok(DecryptionResult {
-            plaintext: sql_result.plaintext,
-            sender: sql_result.sender,
-            epoch: sql_result.epoch,
-            updated_state: sql_result.updated_state.map(|s| MlsGroupState {
-                group_id: s.group_id,
-                serialized_group: s.serialized_group,
-                epoch: s.epoch,
-                exporter_secrets: s.exporter_secrets,
-                our_signature_public_key: s.our_signature_public_key,
-                our_signature_scheme: s.our_signature_scheme,
-            }),
-        })
-    }
-    
-    async fn add_members(&self, group_id: &[u8], key_packages: Vec<(PublicKey, Vec<u8>)>) -> Result<UpdateGroupResult> {
-        // Load the group state
-        let group_state = self.load_group(group_id).await?
-            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
-        
-        // The signature keypair is now loaded from storage by dialog_mls_sql.add_members()
-        // using the public key and scheme stored in the group state
-        
-        // Convert the dialog_mls MlsGroupState to dialog_mls_sql MlsGroupState
-        let sql_group_state = crate::mls::MlsGroupState {
-            group_id: group_state.group_id.clone(),
-            serialized_group: group_state.serialized_group.clone(),
-            epoch: group_state.epoch,
-            exporter_secrets: group_state.exporter_secrets.clone(),
-            our_signature_public_key: group_state.our_signature_public_key.clone(),
-            our_signature_scheme: group_state.our_signature_scheme,
-        };
-        
-        let sql_result = MlsService::add_members(self, &sql_group_state, key_packages).await?;
-        
-        // Convert SQL result to dialog_mls result
-        Ok(UpdateGroupResult {
-            new_state: MlsGroupState {
-                group_id: sql_result.new_state.group_id,
-                serialized_group: sql_result.new_state.serialized_group,
-                epoch: sql_result.new_state.epoch,
-                exporter_secrets: sql_result.new_state.exporter_secrets,
-                our_signature_public_key: sql_result.new_state.our_signature_public_key,
-                our_signature_scheme: sql_result.new_state.our_signature_scheme,
-            },
-            welcome_messages: sql_result.welcome_messages,
-            commit_message: sql_result.commit_message,
-        })
-    }
-    
-    async fn remove_member(&self, _group_id: &[u8], _member: &PublicKey) -> Result<UpdateGroupResult> {
-        // SQLite service doesn't have remove_member yet
-        Err(crate::DialogError::General("remove_member not implemented for SQLite backend".to_string()))
-    }
-    
-    async fn update_group(&self, _group_id: &[u8], _config: NostrGroupConfigData) -> Result<UpdateGroupResult> {
-        // SQLite service doesn't have update_group yet
-        Err(crate::DialogError::General("update_group not implemented for SQLite backend".to_string()))
-    }
-    
-    async fn leave_group(&self, _group_id: &[u8]) -> Result<()> {
-        // SQLite service doesn't have leave_group yet
-        Err(crate::DialogError::General("leave_group not implemented for SQLite backend".to_string()))
-    }
-    
-    async fn get_group_metadata(&self, _group_id: &[u8]) -> Result<NostrGroupDataExtension> {
-        // SQLite service doesn't have get_group_metadata yet
-        Err(crate::DialogError::General("get_group_metadata not implemented for SQLite backend".to_string()))
-    }
-    
-    async fn get_group_members(&self, _group_id: &[u8]) -> Result<Vec<(PublicKey, LeafNodeIndex)>> {
-        // SQLite service doesn't track members yet
-        Ok(vec![])
-    }
-    
-    async fn list_groups(&self) -> Result<Vec<Vec<u8>>> {
-        // Use the unified store's cached groups like the memory version does
-        println!("DEBUG: SQLite list_groups called");
-        let groups = self.store.get_all_groups().await
-            .map_err(|e| crate::DialogError::UnifiedStore(e))?;
-        println!("DEBUG: SQLite found {} cached groups", groups.len());
-        for (i, group_id) in groups.iter().enumerate() {
-            println!("DEBUG: SQLite group[{}]: {}", i, hex::encode(group_id));
-        }
-        Ok(groups)
-    }
-    
-    async fn load_group(&self, group_id: &[u8]) -> Result<Option<MlsGroupState>> {
-        let sql_result = self.load_group(group_id).await?;
-        
-        Ok(sql_result.map(|g| MlsGroupState {
-            group_id: g.group_id,
-            serialized_group: g.serialized_group,
-            epoch: g.epoch,
-            exporter_secrets: g.exporter_secrets,
-            our_signature_public_key: g.our_signature_public_key,
-            our_signature_scheme: g.our_signature_scheme,
-        }))
-    }
-    
-    async fn process_commit(&self, group_id: &[u8], commit_data: &[u8]) -> Result<()> {
-        self.process_commit(group_id, commit_data).await
     }
 }
