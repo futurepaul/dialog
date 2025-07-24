@@ -248,7 +248,7 @@ impl SqliteMlsService {
             nostr::util::hex::encode(&encryption_result.mls_ciphertext),
         )
         .tags([
-            Tag::custom(TagKind::custom("group_id"), vec![nostr::util::hex::encode(&group_state.group_id)]),
+            Tag::custom(TagKind::custom("h"), vec![nostr::util::hex::encode(&group_state.group_id)]),
             Tag::custom(TagKind::custom("epoch"), vec![group_state.epoch.to_string()]),
             Tag::custom(TagKind::custom("sender"), vec![self.keys.public_key().to_hex()]),
         ])
@@ -408,13 +408,18 @@ impl MlsServiceBackend for SqliteMlsService {
     async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
         // Load the group state first
         let group_state = self.load_group(group_id).await?
-            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
         
-        // Get the key package to get signature keypair
-        // This is a bit of a hack - in a real implementation we'd store the keypair
-        let kp_result = self.generate_key_package().await?;
+        // Get the signature keypair that's associated with this group
+        let signature_scheme = openmls::prelude::SignatureScheme::try_from(group_state.our_signature_scheme)
+            .map_err(|e| crate::DialogError::General(format!("Invalid signature scheme: {:?}", e)))?;
+        let signature_keypair = openmls_basic_credential::SignatureKeyPair::read(
+            self.mls.lock().unwrap().provider().storage(),
+            &group_state.our_signature_public_key,
+            signature_scheme
+        ).ok_or_else(|| crate::DialogError::General("Failed to load signature keypair for group".to_string()))?;
         
-        let (_ciphertext, event_id) = self.send_message(&group_state, &kp_result.signature_keypair, content).await?;
+        let (_ciphertext, event_id) = self.send_message(&group_state, &signature_keypair, content).await?;
         
         Ok(event_id)
     }
@@ -422,7 +427,7 @@ impl MlsServiceBackend for SqliteMlsService {
     async fn decrypt_message(&self, group_id: &[u8], ciphertext: &[u8]) -> Result<DecryptionResult> {
         // Load the group state first
         let group_state = self.load_group(group_id).await?
-            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
         
         let sql_result = self.decrypt_message(&group_state, ciphertext).await?;
         
@@ -445,7 +450,7 @@ impl MlsServiceBackend for SqliteMlsService {
     async fn add_members(&self, group_id: &[u8], key_packages: Vec<(PublicKey, Vec<u8>)>) -> Result<UpdateGroupResult> {
         // Load the group state
         let group_state = self.load_group(group_id).await?
-            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
         
         // The signature keypair is now loaded from storage by dialog_mls_sql.add_members()
         // using the public key and scheme stored in the group state
@@ -479,22 +484,22 @@ impl MlsServiceBackend for SqliteMlsService {
     
     async fn remove_member(&self, _group_id: &[u8], _member: &PublicKey) -> Result<UpdateGroupResult> {
         // SQLite service doesn't have remove_member yet
-        Err(DialogError::General("remove_member not implemented for SQLite backend".to_string()))
+        Err(crate::DialogError::General("remove_member not implemented for SQLite backend".to_string()))
     }
     
     async fn update_group(&self, _group_id: &[u8], _config: NostrGroupConfigData) -> Result<UpdateGroupResult> {
         // SQLite service doesn't have update_group yet
-        Err(DialogError::General("update_group not implemented for SQLite backend".to_string()))
+        Err(crate::DialogError::General("update_group not implemented for SQLite backend".to_string()))
     }
     
     async fn leave_group(&self, _group_id: &[u8]) -> Result<()> {
         // SQLite service doesn't have leave_group yet
-        Err(DialogError::General("leave_group not implemented for SQLite backend".to_string()))
+        Err(crate::DialogError::General("leave_group not implemented for SQLite backend".to_string()))
     }
     
     async fn get_group_metadata(&self, _group_id: &[u8]) -> Result<NostrGroupDataExtension> {
         // SQLite service doesn't have get_group_metadata yet
-        Err(DialogError::General("get_group_metadata not implemented for SQLite backend".to_string()))
+        Err(crate::DialogError::General("get_group_metadata not implemented for SQLite backend".to_string()))
     }
     
     async fn get_group_members(&self, _group_id: &[u8]) -> Result<Vec<(PublicKey, LeafNodeIndex)>> {

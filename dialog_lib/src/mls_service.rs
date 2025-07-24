@@ -197,15 +197,45 @@ impl MlsService {
         Ok(result)
     }
     
-    /// Send a message to a group
-    pub async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        // Get signer key pair for this user
-        let kp_result = self.generate_key_package().await?;
+    /// Load a group by ID from storage
+    pub async fn load_group(&self, group_id: &[u8]) -> Result<Option<dialog_mls::MlsGroupState>> {
+        use openmls::prelude::*;
         
-        // Encrypt message using dialog_mls (now works because group is in memory)
+        // Try to load the group from OpenMLS storage
+        let group_id_obj = GroupId::from_slice(group_id);
+        if let Some(group) = MlsGroup::load(self.mls.provider().storage(), &group_id_obj)
+            .map_err(|e| crate::DialogError::General(format!("Failed to load group: {:?}", e)))? 
+        {
+            // Export the group state using the dialog_mls method
+            let group_state = self.mls.export_group_state(&group)?;
+            Ok(Some(group_state))
+        } else {
+            Ok(None)
+        }
+    }
+    
+    /// Send a message to a group
+    pub async fn send_message_impl(&self, group_id: &[u8], content: &str) -> Result<EventId> {
+        // Load the group state to get the stored signature keypair metadata
+        let group_state = self.load_group(group_id).await?
+            .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
+        
+        // Retrieve the stored signature keypair using OpenMLS storage
+        use openmls::prelude::*;
+        use openmls_basic_credential::SignatureKeyPair;
+        let signature_scheme = SignatureScheme::try_from(group_state.our_signature_scheme)
+            .map_err(|e| crate::DialogError::General(format!("Invalid signature scheme: {:?}", e)))?;
+        
+        let signature_keypair = SignatureKeyPair::read(
+            self.mls.provider().storage(),
+            &group_state.our_signature_public_key,
+            signature_scheme
+        ).ok_or_else(|| crate::DialogError::General("Failed to load signature keypair from storage".to_string()))?;
+        
+        // Encrypt message using dialog_mls with the correct signature keypair
         let result = self.mls.encrypt_message(
             group_id,  // Pass group_id directly since group is now in memory
-            &kp_result.signature_keypair,
+            &signature_keypair,  // Use the group's signature keypair
             content.as_bytes()
         )?;
         
@@ -492,39 +522,39 @@ mod tests {
 #[async_trait]
 impl MlsServiceBackend for MlsService {
     async fn generate_key_package(&self) -> Result<KeyPackageResult> {
-        self.generate_key_package().await
+        MlsService::generate_key_package(self).await
     }
     
     async fn create_group(&self, config: NostrGroupConfigData) -> Result<GroupCreationResult> {
-        self.create_group(config).await
+        MlsService::create_group(self, config).await
     }
     
     async fn process_welcome(&self, welcome_data: &[u8]) -> Result<JoinGroupResult> {
-        self.process_welcome(welcome_data).await
+        MlsService::process_welcome(self, welcome_data).await
     }
     
     async fn send_message(&self, group_id: &[u8], content: &str) -> Result<EventId> {
-        self.send_message(group_id, content).await
+        self.send_message_impl(group_id, content).await
     }
     
     async fn decrypt_message(&self, group_id: &[u8], ciphertext: &[u8]) -> Result<DecryptionResult> {
-        self.decrypt_message(group_id, ciphertext).await
+        MlsService::decrypt_message(self, group_id, ciphertext).await
     }
     
     async fn add_members(&self, group_id: &[u8], key_packages: Vec<(PublicKey, Vec<u8>)>) -> Result<UpdateGroupResult> {
-        self.add_members(group_id, key_packages).await
+        MlsService::add_members(self, group_id, key_packages).await
     }
     
     async fn remove_member(&self, group_id: &[u8], member: &PublicKey) -> Result<UpdateGroupResult> {
-        self.remove_member(group_id, member).await
+        MlsService::remove_member(self, group_id, member).await
     }
     
     async fn update_group(&self, group_id: &[u8], config: NostrGroupConfigData) -> Result<UpdateGroupResult> {
-        self.update_group(group_id, config).await
+        MlsService::update_group(self, group_id, config).await
     }
     
     async fn leave_group(&self, group_id: &[u8]) -> Result<()> {
-        self.leave_group(group_id).await
+        MlsService::leave_group(self, group_id).await
     }
     
     async fn get_group_metadata(&self, group_id: &[u8]) -> Result<NostrGroupDataExtension> {
@@ -540,7 +570,7 @@ impl MlsServiceBackend for MlsService {
     }
     
     async fn load_group(&self, group_id: &[u8]) -> Result<Option<MlsGroupState>> {
-        self.load_group(group_id).await
+        MlsService::load_group(self, group_id).await
     }
     
     async fn process_commit(&self, group_id: &[u8], commit_data: &[u8]) -> Result<()> {
