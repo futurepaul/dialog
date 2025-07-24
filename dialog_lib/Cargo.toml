@@ -12,10 +12,14 @@ chrono = "0.4.41"
 heed = "0.20"
 hex = "0.4.3"
 nostr.workspace = true
-dialog_mls_sql = { path = "../dialog_mls_sql" }
+# MLS dependencies from dialog_mls_sql
+openmls_rust_crypto = { path = "../openmls-fork/openmls_rust_crypto", default-features = false }
+openmls_sqlite_storage = { path = "../openmls-fork/sqlite_storage", default-features = false }
+rusqlite = { version = "0.32", features = ["bundled"] }
+base64 = "0.22"
 nostr-sdk.workspace = true
 openmls_basic_credential = { path = "../openmls-fork/basic_credential" }
-openmls = { path = "../openmls-fork/openmls" }
+openmls = { path = "../openmls-fork/openmls", default-features = false }
 rand = "0.9.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

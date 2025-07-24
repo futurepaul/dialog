@@ -5,7 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 use nostr::EventId;
 use openmls::prelude::StagedWelcome;
-use crate::{Error, NostrGroupDataExtension};
+use super::{Error, NostrGroupDataExtension};
 
 /// Timestamp type for processed welcome tracking
 #[derive(Debug, Clone, Copy)]

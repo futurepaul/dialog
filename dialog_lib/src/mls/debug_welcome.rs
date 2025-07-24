@@ -1,7 +1,7 @@
 //! Debug utilities for welcome message processing
 
 use openmls::prelude::*;
-use crate::Error;
+use super::Error;
 
 /// Debug information about welcome processing
 #[derive(Debug)]

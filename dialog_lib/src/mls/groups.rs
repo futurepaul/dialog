@@ -6,7 +6,7 @@ use openmls_traits::storage::StorageProvider;
 use openmls_basic_credential::SignatureKeyPair;
 use tls_codec::{Deserialize, Serialize};
 
-use crate::{
+use super::{
     constants::{REQUIRED_EXTENSIONS, NOSTR_GROUP_DATA_EXTENSION_TYPE},
     extension::NostrGroupDataExtension,
     welcome_types::WelcomePreview,
@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn test_create_group() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
         
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn test_create_and_get_metadata() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
         
@@ -851,7 +851,7 @@ mod tests {
 
     #[test]
     fn test_group_capabilities() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let capabilities = mls.group_capabilities();
         
         // Verify we have the required capabilities
@@ -897,7 +897,7 @@ mod tests {
     #[test]
     fn test_decrypt_message_with_invalid_data() {
         // This test verifies error handling when decrypting with invalid data
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let dummy_ciphertext = vec![0; 64]; // Invalid encrypted data
         let dummy_state = vec![0; 32]; // Invalid group ID
         
@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn test_process_welcome_with_invalid_data() {
         // This test verifies error handling when processing invalid welcome data
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
         
@@ -928,7 +928,7 @@ mod tests {
     #[test]
     fn test_parse_serialized_welcome_with_invalid_data() {
         // This test verifies error handling when parsing invalid welcome data
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         
         // Try to parse dummy welcome data - this will fail due to invalid data
         let dummy_welcome = vec![0; 64];

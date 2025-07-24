@@ -8,29 +8,29 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use nostr::{EventBuilder, EventId, Keys, Kind, PublicKey, Tag, TagKind, Timestamp};
 use crate::{Result, UnifiedEventStore, debug_log, DialogError, MlsServiceBackend};
-use dialog_mls_sql::{
+use crate::mls::{
     SqliteDialogMls, KeyPackageResult as SqlKeyPackageResult,
     GroupCreationResult as SqlGroupCreationResult, UpdateGroupResult as SqlUpdateGroupResult,
     DecryptionResult as SqlDecryptionResult, JoinGroupResult as SqlJoinGroupResult
 };
-use dialog_mls_sql::{
+use crate::mls::{
     NostrGroupConfigData, GroupCreationResult, KeyPackageResult,
     DecryptionResult, JoinGroupResult, UpdateGroupResult, MlsGroupState,
     extension::NostrGroupDataExtension
 };
 use openmls::prelude::LeafNodeIndex;
 
-/// SQLite MLS Service that bridges dialog_mls_sql and storage
-pub struct SqliteMlsService {
+/// MLS Service that bridges our MLS implementation and storage
+pub struct MlsService {
     mls: Arc<Mutex<SqliteDialogMls>>,
     store: Arc<UnifiedEventStore>,
     keys: Keys,
     db_path: PathBuf,
 }
 
-impl std::fmt::Debug for SqliteMlsService {
+impl std::fmt::Debug for MlsService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqliteMlsService")
+        f.debug_struct("MlsService")
             .field("store", &self.store)
             .field("keys", &self.keys)
             .field("db_path", &self.db_path)
@@ -38,7 +38,7 @@ impl std::fmt::Debug for SqliteMlsService {
     }
 }
 
-impl SqliteMlsService {
+impl MlsService {
     /// Get a reference to the store
     pub fn store(&self) -> &Arc<UnifiedEventStore> {
         &self.store
@@ -46,12 +46,12 @@ impl SqliteMlsService {
     
     /// Get instance ID for debugging
     pub fn instance_id(&self) -> String {
-        format!("SqliteMlsService@{:p}", self)
+        format!("MlsService@{:p}", self)
     }
 
     /// Get access to the underlying MLS provider (for testing)
     #[cfg(test)]
-    pub fn provider(&self) -> dialog_mls_sql::SqliteDialogMlsProvider {
+    pub fn provider(&self) -> crate::mls::SqliteDialogMlsProvider {
         // This method can't return a reference through the mutex, 
         // so we'll need to rethink this for tests
         unimplemented!("Cannot return provider reference through mutex")
@@ -87,7 +87,7 @@ impl SqliteMlsService {
     
     /// Generate a key package for the current user
     pub async fn generate_key_package(&self) -> Result<SqlKeyPackageResult> {
-        debug_log!("SqliteMlsService: Starting key package generation for user {}", self.keys.public_key());
+        debug_log!("MlsService: Starting key package generation for user {}", self.keys.public_key());
         
         // Generate a new key package using dialog_mls_sql
         let kp_result = self.mls.lock().unwrap().generate_key_package(&self.keys.public_key())
@@ -106,17 +106,17 @@ impl SqliteMlsService {
         let event = event_data.to_event(&self.keys)?;
         self.store.store_event(event).await?;
         
-        debug_log!("SqliteMlsService: Key package generated and stored successfully");
+        debug_log!("MlsService: Key package generated and stored successfully");
         Ok(kp_result)
     }
     
     /// Create a new group
     pub async fn create_group(
         &self,
-        config: &dialog_mls_sql::NostrGroupConfigData,
+        config: &crate::mls::NostrGroupConfigData,
         kp_result: &SqlKeyPackageResult
     ) -> Result<SqlGroupCreationResult> {
-        debug_log!("SqliteMlsService: Creating group: {}", config.name);
+        debug_log!("MlsService: Creating group: {}", config.name);
         
         // Create the group using dialog_mls_sql
         let group_result = self.mls.lock().unwrap().create_group(
@@ -139,7 +139,7 @@ impl SqliteMlsService {
         
         self.store.store_event(metadata_event).await?;
         
-        debug_log!("SqliteMlsService: Group created successfully: {}", nostr::util::hex::encode(&group_result.group_state.group_id));
+        debug_log!("MlsService: Group created successfully: {}", nostr::util::hex::encode(&group_result.group_state.group_id));
         
         // SQLite automatically persists - no need to manually save
         
@@ -149,10 +149,10 @@ impl SqliteMlsService {
     /// Add members to a group
     pub async fn add_members(
         &self,
-        group_state: &dialog_mls_sql::MlsGroupState,
+        group_state: &crate::mls::MlsGroupState,
         members: Vec<(PublicKey, Vec<u8>)>
     ) -> Result<SqlUpdateGroupResult> {
-        debug_log!("SqliteMlsService: Adding {} members to group", members.len());
+        debug_log!("MlsService: Adding {} members to group", members.len());
         
         let update_result = self.mls.lock().unwrap().add_members(
             group_state,
@@ -180,7 +180,7 @@ impl SqliteMlsService {
         
         self.store.store_event(add_members_event).await?;
         
-        debug_log!("SqliteMlsService: Members added successfully, {} welcome messages generated", update_result.welcome_messages.len());
+        debug_log!("MlsService: Members added successfully, {} welcome messages generated", update_result.welcome_messages.len());
         
         // SQLite automatically persists
         
@@ -189,7 +189,7 @@ impl SqliteMlsService {
     
     /// Process a welcome message to join a group
     pub async fn process_welcome(&self, welcome_data: &[u8]) -> Result<SqlJoinGroupResult> {
-        debug_log!("SqliteMlsService: Processing welcome message");
+        debug_log!("MlsService: Processing welcome message");
         
         let join_result = self.mls.lock().unwrap().process_welcome(welcome_data)
             .map_err(|e| DialogError::MlsError(format!("Failed to process welcome: {:?}", e)))?;
@@ -220,7 +220,7 @@ impl SqliteMlsService {
         ).await.map_err(|e| DialogError::UnifiedStore(e))?;
         debug_log!("DEBUG: SQLite group state cached successfully after welcome");
         
-        debug_log!("SqliteMlsService: Joined group successfully: {}", join_result.group_metadata.name);
+        debug_log!("MlsService: Joined group successfully: {}", join_result.group_metadata.name);
         
         // SQLite automatically persists
         
@@ -230,11 +230,11 @@ impl SqliteMlsService {
     /// Send an encrypted message to a group
     pub async fn send_message(
         &self,
-        group_state: &dialog_mls_sql::MlsGroupState,
+        group_state: &crate::mls::MlsGroupState,
         signature_keypair: &openmls_basic_credential::SignatureKeyPair,
         message: &str
     ) -> Result<(Vec<u8>, EventId)> {
-        debug_log!("SqliteMlsService: Sending message to group");
+        debug_log!("MlsService: Sending message to group");
         
         let encryption_result = self.mls.lock().unwrap().encrypt_message(
             &group_state.group_id,
@@ -257,7 +257,7 @@ impl SqliteMlsService {
         let event_id = message_event.id;
         self.store.store_event(message_event).await?;
         
-        debug_log!("SqliteMlsService: Message sent successfully, event_id: {}", event_id);
+        debug_log!("MlsService: Message sent successfully, event_id: {}", event_id);
         
         // SQLite automatically persists
         
@@ -267,17 +267,17 @@ impl SqliteMlsService {
     /// Decrypt a received message
     pub async fn decrypt_message(
         &self,
-        group_state: &dialog_mls_sql::MlsGroupState,
+        group_state: &crate::mls::MlsGroupState,
         ciphertext: &[u8]
     ) -> Result<SqlDecryptionResult> {
-        debug_log!("SqliteMlsService: Decrypting message");
+        debug_log!("MlsService: Decrypting message");
         
         let result = self.mls.lock().unwrap().decrypt_message(
             &group_state.group_id,
             ciphertext
         ).map_err(|e| DialogError::MlsError(format!("Failed to decrypt message: {:?}", e)))?;
         
-        debug_log!("SqliteMlsService: Message decrypted successfully");
+        debug_log!("MlsService: Message decrypted successfully");
         
         // SQLite automatically persists any state changes
         
@@ -285,42 +285,42 @@ impl SqliteMlsService {
     }
     
     /// Load a group state by ID
-    pub async fn load_group(&self, group_id: &[u8]) -> Result<Option<dialog_mls_sql::MlsGroupState>> {
-        debug_log!("SqliteMlsService: Loading group: {}", nostr::util::hex::encode(group_id));
+    pub async fn load_group(&self, group_id: &[u8]) -> Result<Option<crate::mls::MlsGroupState>> {
+        debug_log!("MlsService: Loading group: {}", nostr::util::hex::encode(group_id));
         
         match self.mls.lock().unwrap().load_group(group_id) {
             Ok(state) => {
                 if let Some(s) = state {
-                    debug_log!("SqliteMlsService: Group loaded successfully");
+                    debug_log!("MlsService: Group loaded successfully");
                     Ok(Some(s))
                 } else {
-                    debug_log!("SqliteMlsService: Group not found");
+                    debug_log!("MlsService: Group not found");
                     Ok(None)
                 }
             }
             Err(e) => {
-                debug_log!("SqliteMlsService: Failed to load group: {:?}", e);
+                debug_log!("MlsService: Failed to load group: {:?}", e);
                 Err(DialogError::MlsError(format!("Failed to load group: {:?}", e)))
             }
         }
     }
     
     /// List all known groups
-    pub async fn list_groups(&self) -> Result<Vec<dialog_mls_sql::MlsGroupState>> {
-        debug_log!("SqliteMlsService: Listing all groups");
+    pub async fn list_groups(&self) -> Result<Vec<crate::mls::MlsGroupState>> {
+        debug_log!("MlsService: Listing all groups");
         
         // dialog_mls_sql uses list_groups_in_memory() which returns empty Vec
         // Groups need to be tracked at the service level
         let groups = vec![];
         
-        debug_log!("SqliteMlsService: Found {} groups", groups.len());
+        debug_log!("MlsService: Found {} groups", groups.len());
         Ok(groups)
     }
 }
 
-/// Implementation of MlsServiceBackend trait for SqliteMlsService
+/// Implementation of MlsServiceBackend trait for MlsService
 #[async_trait]
-impl MlsServiceBackend for SqliteMlsService {
+impl MlsServiceBackend for MlsService {
     async fn generate_key_package(&self) -> Result<KeyPackageResult> {
         let sql_result = self.generate_key_package().await?;
         
@@ -338,7 +338,7 @@ impl MlsServiceBackend for SqliteMlsService {
         let kp_result = self.generate_key_package().await?;
         
         // Convert to SQL config type
-        let sql_config = dialog_mls_sql::NostrGroupConfigData {
+        let sql_config = crate::mls::NostrGroupConfigData {
             name: config.name,
             description: config.description,
             admins: config.admins,
@@ -419,7 +419,7 @@ impl MlsServiceBackend for SqliteMlsService {
             signature_scheme
         ).ok_or_else(|| crate::DialogError::General("Failed to load signature keypair for group".to_string()))?;
         
-        let (_ciphertext, event_id) = SqliteMlsService::send_message(self, &group_state, &signature_keypair, content).await?;
+        let (_ciphertext, event_id) = MlsService::send_message(self, &group_state, &signature_keypair, content).await?;
         
         Ok(event_id)
     }
@@ -429,7 +429,7 @@ impl MlsServiceBackend for SqliteMlsService {
         let group_state = self.load_group(group_id).await?
             .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
         
-        let sql_result = SqliteMlsService::decrypt_message(self, &group_state, ciphertext).await?;
+        let sql_result = MlsService::decrypt_message(self, &group_state, ciphertext).await?;
         
         // Convert SQL result to dialog_mls result
         Ok(DecryptionResult {
@@ -456,7 +456,7 @@ impl MlsServiceBackend for SqliteMlsService {
         // using the public key and scheme stored in the group state
         
         // Convert the dialog_mls MlsGroupState to dialog_mls_sql MlsGroupState
-        let sql_group_state = dialog_mls_sql::MlsGroupState {
+        let sql_group_state = crate::mls::MlsGroupState {
             group_id: group_state.group_id.clone(),
             serialized_group: group_state.serialized_group.clone(),
             epoch: group_state.epoch,
@@ -465,7 +465,7 @@ impl MlsServiceBackend for SqliteMlsService {
             our_signature_scheme: group_state.our_signature_scheme,
         };
         
-        let sql_result = SqliteMlsService::add_members(self, &sql_group_state, key_packages).await?;
+        let sql_result = MlsService::add_members(self, &sql_group_state, key_packages).await?;
         
         // Convert SQL result to dialog_mls result
         Ok(UpdateGroupResult {

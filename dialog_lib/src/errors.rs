@@ -39,7 +39,7 @@ pub enum DialogError {
     MlsProcessor(String),
     
     #[error("Dialog MLS error: {0}")]
-    DialogMls(#[from] dialog_mls_sql::Error),
+    DialogMls(#[from] crate::mls::Error),
     
     #[error("Unified store error: {0}")]
     UnifiedStore(#[from] crate::unified_store::UnifiedStoreError),

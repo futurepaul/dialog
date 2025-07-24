@@ -53,29 +53,29 @@ impl<S: StorageProvider<1>> DialogMlsProvider<S> {
 
 impl SqliteDialogMlsProvider {
     /// Create a new DialogMlsProvider with SQLite storage at the given path
-    pub fn new(db_path: &Path) -> crate::Result<Self> {
+    pub fn new(db_path: &Path) -> super::Result<Self> {
         let conn = Connection::open(db_path)
-            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to open SQLite database: {}", e)))?;
+            .map_err(|e| super::Error::GenericStorageError(format!("Failed to open SQLite database: {}", e)))?;
         
         let mut storage = SqliteStorageProvider::<JsonCodec, _>::new(conn);
         
         // Run migrations to set up the database schema
         storage.run_migrations()
-            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to run migrations: {}", e)))?;
+            .map_err(|e| super::Error::GenericStorageError(format!("Failed to run migrations: {}", e)))?;
         
         Ok(Self::new_with_storage(storage))
     }
     
     /// Create a new in-memory SQLite provider (useful for testing)
-    pub fn new_in_memory() -> crate::Result<Self> {
+    pub fn new_in_memory() -> super::Result<Self> {
         let conn = Connection::open_in_memory()
-            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to create in-memory database: {}", e)))?;
+            .map_err(|e| super::Error::GenericStorageError(format!("Failed to create in-memory database: {}", e)))?;
         
         let mut storage = SqliteStorageProvider::<JsonCodec, _>::new(conn);
         
         // Run migrations to set up the database schema
         storage.run_migrations()
-            .map_err(|e| crate::Error::GenericStorageError(format!("Failed to run migrations: {}", e)))?;
+            .map_err(|e| super::Error::GenericStorageError(format!("Failed to run migrations: {}", e)))?;
         
         Ok(Self::new_with_storage(storage))
     }

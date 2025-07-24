@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 use nostr::Keys;
-use dialog_mls_sql::SqliteDialogMls;
+use crate::mls::SqliteDialogMls;
 use crate::{UnifiedEventStore, Result, debug_log};
 
 /// Initialize SQLite MLS service

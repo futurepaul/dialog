@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 dialog_lib = { path = "../dialog_lib" }
 nostr = { workspace = true }
-dialog_mls_sql = { path = "../dialog_mls_sql" }
 openmls = { path = "../openmls-fork/openmls", default-features = false }
 nostr-sdk = { workspace = true }
 tempfile = { workspace = true }

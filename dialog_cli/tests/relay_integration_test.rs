@@ -222,7 +222,7 @@ async fn test_simple_messaging_with_relay() -> Result<(), Box<dyn std::error::Er
     sleep(Duration::from_secs(2)).await;
     
     // Alice creates a simple group
-    let config = dialog_mls_sql::NostrGroupConfigData {
+    let config = dialog_lib::mls::NostrGroupConfigData {
         name: "Simple Test".to_string(),
         description: "Testing messaging".to_string(),
         admins: vec![alice_keys.public_key()],

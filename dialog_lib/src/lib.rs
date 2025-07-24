@@ -6,7 +6,8 @@ pub mod debug;
 pub mod unified_store;
 pub mod mls_events;
 pub mod mls_events_extended;
-pub mod mls_service_sqlite;
+pub mod mls; // New consolidated MLS module
+pub mod mls_service; // Renamed from mls_service_sqlite
 pub mod mls_service_init;
 pub mod mls_service_trait;
 pub mod storage_debug;
@@ -128,7 +129,7 @@ impl DialogLib {
             std::env::temp_dir().join(format!("dialog_mls_{}.db", keys.public_key().to_hex()))
         };
         let mls_service = Arc::new(
-            mls_service_sqlite::SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), mls_db_path).await
+            mls_service::MlsService::new_with_restoration(store.clone(), keys.clone(), mls_db_path).await
                 .map_err(|e| DialogError::General(format!("Failed to create MLS service: {}", e)))?
         );
         
@@ -419,7 +420,7 @@ impl DialogLib {
     /// Create a new conversation
     pub async fn create_conversation(&self, name: &str, participants: Vec<PublicKey>) -> Result<String> {
         // Create group config
-        let config = dialog_mls_sql::NostrGroupConfigData {
+        let config = mls::NostrGroupConfigData {
             name: name.to_string(),
             description: format!("Group chat: {}", name),
             admins: vec![self.keys.public_key()],

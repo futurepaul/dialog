@@ -33,26 +33,46 @@ dialog_cli → dialog_lib
 dialog_tui → dialog_lib (same lib, different UI)
 ```
 
-## Phase 1: Remove Memory Backend
+## Phase 1: Remove Memory Backend ✅ COMPLETED
 
 ### Tasks:
-1. Delete `dialog_mls/` directory entirely
-2. Remove `MlsService` from `dialog_lib/src/mls_service.rs`
-3. Remove all memory backend references from dialog_lib
-4. Remove the `--sqlite` flag from CLI (SQLite becomes the only option)
+1. ✅ Delete `dialog_mls/` directory entirely
+2. ✅ Remove `MlsService` from `dialog_lib/src/mls_service.rs`
+3. ✅ Remove all memory backend references from dialog_lib
+4. ✅ Remove the `--sqlite` flag from CLI (SQLite becomes the only option)
+
+### What Was Done:
+- Removed the entire `dialog_mls/` directory and workspace member
+- Deleted `mls_service.rs` (memory backend implementation)
+- Updated all imports from `dialog_mls::` to `dialog_mls_sql::`
+- Removed the `--sqlite` CLI flag and all related logic
+- Fixed all compilation errors
+- Disabled tests that referenced the memory backend
+- Verified the code compiles successfully
 
 ### Benefits:
 - No more duplicated logic between backends
 - No more trait implementation recursion issues
 - Single source of truth for MLS operations
 
-## Phase 2: Merge dialog_mls_sql into dialog_lib
+## Phase 2: Merge dialog_mls_sql into dialog_lib ✅ COMPLETED
 
 ### Tasks:
-1. Move all code from `dialog_mls_sql/src/` into `dialog_lib/src/mls/`
-2. Rename `SqliteMlsService` to just `MlsService`
-3. Remove the `MlsServiceBackend` trait entirely
-4. Directly integrate MLS operations into DialogLib
+1. ✅ Move all code from `dialog_mls_sql/src/` into `dialog_lib/src/mls/`
+2. ✅ Rename `SqliteMlsService` to just `MlsService`
+3. 🔄 Remove the `MlsServiceBackend` trait entirely (kept for now - can be removed in Phase 3)
+4. ✅ Directly integrate MLS operations into DialogLib
+
+### What Was Done:
+- Moved all source files from `dialog_mls_sql/src/` to `dialog_lib/src/mls/`
+- Renamed `lib.rs` to `mod.rs` for proper module structure
+- Updated all imports from `dialog_mls_sql::` to `crate::mls::` or `dialog_lib::mls::`
+- Renamed `SqliteMlsService` to `MlsService` throughout the codebase
+- Added dependencies from dialog_mls_sql to dialog_lib's Cargo.toml
+- Removed dialog_mls_sql from workspace members
+- Fixed all internal module imports to use relative paths (`super::`)
+- Updated all external imports to use the new module path
+- Verified the code compiles successfully
 
 ### New Structure:
 ```

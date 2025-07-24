@@ -22,11 +22,12 @@ mod test_serde;
 #[cfg(test)]
 mod test_key_package_serde;
 
-pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION};
-pub use crypto_provider::{SqliteDialogMlsProvider};
+pub use constants::{DEFAULT_CIPHERSUITE, DIALOG_STORAGE_VERSION, NOSTR_GROUP_DATA_EXTENSION_TYPE, REQUIRED_EXTENSIONS};
+pub use crypto_provider::{DialogMlsProvider, SqliteDialogMlsProvider};
 pub use error::Error;
 pub use extension::NostrGroupDataExtension;
 pub use key_packages::KeyPackageResult;
+pub use welcome_types::{WelcomePreview, ProcessedWelcome, ProcessedWelcomeState, WelcomeState, Welcome, Timestamp, ProcessedWelcomeStore};
 
 /// Result type for Dialog MLS operations
 pub type Result<T> = std::result::Result<T, Error>;

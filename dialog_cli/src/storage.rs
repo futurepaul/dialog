@@ -5,7 +5,7 @@ use home::home_dir;
 use nostr::{PublicKey, Keys};
 use nostr_sdk::prelude::*;
 use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib, MlsServiceBackend};
-use dialog_lib::mls_service_sqlite::SqliteMlsService;
+use dialog_lib::mls_service::MlsService;
 use dialog_lib::types::ConnectionStatus;
 use crate::CliError;
 
@@ -52,7 +52,7 @@ impl CliStorage {
         // Use per-identity database to avoid conflicts (like whitenoise does)
         let identity_hex = keys.public_key().to_hex();
         let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
-        let sqlite_service = SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
+        let sqlite_service = MlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
         let mls_service: Arc<dyn MlsServiceBackend> = Arc::new(sqlite_service);
         
         // No DialogLib instance for offline operations
@@ -87,7 +87,7 @@ impl CliStorage {
         // Use per-identity database to avoid conflicts (like whitenoise does)
         let identity_hex = keys.public_key().to_hex();
         let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
-        let sqlite_service = SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
+        let sqlite_service = MlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
         let mls_backend: Arc<dyn MlsServiceBackend> = Arc::new(sqlite_service);
         println!("🟠 CLI: Created SQLite MLS backend at {:p}", &*mls_backend);
         

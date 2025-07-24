@@ -39,7 +39,7 @@ async fn test_key_package_publishing() -> Result<(), Box<dyn std::error::Error>>
 #[tokio::test]
 #[ignore = "Requires local relay running on port 10547"]
 async fn test_group_creation_only() -> Result<(), Box<dyn std::error::Error>> {
-    use dialog_mls_sql::NostrGroupConfigData;
+    use dialog_lib::mls::NostrGroupConfigData;
     
     println!("Testing group creation...");
     

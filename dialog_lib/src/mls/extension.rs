@@ -18,8 +18,8 @@ use tls_codec::{
     DeserializeBytes, TlsDeserialize, TlsDeserializeBytes, TlsSerialize, TlsSerializeBytes, TlsSize,
 };
 
-use crate::constants::NOSTR_GROUP_DATA_EXTENSION_TYPE;
-use crate::error::Error;
+use super::constants::NOSTR_GROUP_DATA_EXTENSION_TYPE;
+use super::error::Error;
 
 #[derive(
     Debug,

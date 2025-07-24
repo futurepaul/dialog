@@ -1,5 +1,5 @@
 use crate::{CliError, CliStorage};
-use dialog_mls_sql::NostrGroupConfigData;
+use dialog_lib::mls::NostrGroupConfigData;
 use nostr::{PublicKey, Kind};
 use nostr_sdk::prelude::*;
 

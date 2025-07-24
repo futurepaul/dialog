@@ -6,7 +6,7 @@ use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::storage::StorageProvider;
 use tls_codec::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use super::{Error, Result};
 
 /// Result of key package generation
 #[derive(Debug)]
@@ -158,7 +158,7 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         Capabilities::new(
             Some(&[ProtocolVersion::Mls10]),
             Some(&[self.ciphersuite]),
-            Some(&crate::constants::REQUIRED_EXTENSIONS),
+            Some(&super::constants::REQUIRED_EXTENSIONS),
             Some(&[ProposalType::Add, ProposalType::Update, ProposalType::Remove]),
             Some(&[CredentialType::Basic]),
         )
@@ -189,7 +189,7 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         }
 
         // Check extension support
-        let required_extensions = &crate::constants::REQUIRED_EXTENSIONS;
+        let required_extensions = &super::constants::REQUIRED_EXTENSIONS;
         let supported_extensions = key_package.leaf_node().capabilities().extensions();
 
         for required_ext in required_extensions {
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn test_generate_key_package() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
 
@@ -238,13 +238,13 @@ mod tests {
         assert!(!result.serialized_key_package.is_empty());
         assert_eq!(
             result.key_package.ciphersuite(),
-            crate::constants::DEFAULT_CIPHERSUITE
+            super::constants::DEFAULT_CIPHERSUITE
         );
     }
 
     #[test]
     fn test_parse_key_package_roundtrip() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
 
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn test_extract_nostr_identity() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let original_identity = keys.public_key();
 
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn test_validate_nostr_compatibility() {
-        let mls = super::super::SqlDialogMls::new_in_memory().unwrap();
+        let mls = super::DialogMls::new_in_memory().unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
 

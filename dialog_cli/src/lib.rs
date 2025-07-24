@@ -33,7 +33,7 @@ pub enum CliError {
     Tracing(#[from] tracing::subscriber::SetGlobalDefaultError),
     
     #[error("MLS error: {0}")]
-    Mls(#[from] dialog_mls_sql::Error),
+    Mls(#[from] dialog_lib::mls::Error),
     
     #[error("General error: {0}")]
     General(String),

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
-    use crate::crypto_provider::MemoryDialogMlsProvider;
-    use crate::constants::DEFAULT_CIPHERSUITE;
+    use super::super::crypto_provider::SqliteDialogMlsProvider;
+    use super::super::constants::DEFAULT_CIPHERSUITE;
     use openmls::prelude::*;
     use openmls_basic_credential::SignatureKeyPair;
     use serde_json;
@@ -9,7 +9,7 @@ mod tests {
     #[test]
     fn test_key_package_serialization() {
         // Create crypto provider
-        let crypto = MemoryDialogMlsProvider::new();
+        let crypto = SqliteDialogMlsProvider::new_in_memory().unwrap();
         
         // Create a credential with key
         let credential = BasicCredential::new(b"Test User".to_vec());
