@@ -216,7 +216,7 @@ impl MlsService {
 }
 ```
 
-## Phase 3.5: Technical Debt Elimination
+## Phase 3.5: Technical Debt Elimination ✅ COMPLETED
 
 ### Overview
 We have TODOs, placeholders, and "not real" implementations scattered throughout the codebase. This is unacceptable for a production-ready library. We need to systematically eliminate all technical debt and ensure full compliance with NIP-EE.
@@ -263,6 +263,32 @@ We have TODOs, placeholders, and "not real" implementations scattered throughout
 - All methods return real data from MLS/SQLite storage
 - Full compliance with NIP-EE specification
 - All tests pass with real data
+
+### What Was Done:
+
+1. **Fixed extract_nostr_identity_from_key_package**:
+   - Now properly extracts Nostr public key from BasicCredential
+   - Uses existing extract_nostr_identity method that handles credential conversion
+   - Test updated to verify extraction works correctly
+
+2. **Fixed get_group_metadata**:
+   - Now calls DialogMls.get_group_metadata which extracts from NostrGroupDataExtension
+   - Returns actual group name, description, admins, relays, etc.
+   - No more placeholder "Group {hex}" names
+
+3. **Fixed get_group_members**:
+   - Now calls DialogMls.get_group_members which extracts from MLS ratchet tree
+   - Returns actual member public keys and leaf node indices
+   - No more empty member lists
+
+4. **Fixed list_groups**:
+   - Now queries UnifiedEventStore for cached group IDs
+   - Loads each group's MlsGroupState from storage
+   - Added caching on create_group and process_welcome
+   - Returns actual groups instead of empty Vec
+
+### Impact:
+The library now has all core functionality working with real data. No more placeholders or dummy returns. This makes Dialog actually usable for real encrypted group messaging.
 
 ## Phase 4: Heavy Documentation
 
