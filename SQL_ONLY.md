@@ -216,6 +216,54 @@ impl MlsService {
 }
 ```
 
+## Phase 3.5: Technical Debt Elimination
+
+### Overview
+We have TODOs, placeholders, and "not real" implementations scattered throughout the codebase. This is unacceptable for a production-ready library. We need to systematically eliminate all technical debt and ensure full compliance with NIP-EE.
+
+### Critical Issues to Fix
+
+1. **Key Package Identity Extraction**
+   - File: `dialog_lib/src/mls/key_packages.rs`
+   - Issue: `extract_nostr_identity_from_key_package` returns dummy key `[1; 32]`
+   - Fix: Extract real Nostr public key from MLS credential
+
+2. **Group Metadata Extraction**
+   - File: `dialog_lib/src/mls_service.rs`
+   - Issue: `get_group_metadata` returns placeholder data
+   - Fix: Extract actual metadata from group's NostrGroupDataExtension
+
+3. **Group Members Retrieval**
+   - File: `dialog_lib/src/mls_service.rs`
+   - Issue: `get_group_members` returns empty list
+   - Fix: Extract members from MLS group's ratchet tree
+
+4. **List Groups Implementation**
+   - File: `dialog_lib/src/mls_service.rs`
+   - Issue: `list_groups` returns empty Vec
+   - Fix: Query SQLite for all stored groups
+
+5. **Group Metadata Updates**
+   - File: `dialog_lib/src/mls/groups.rs`
+   - Issue: `update_group_metadata` returns dummy data
+   - Fix: Implement proper MLS proposal/commit for metadata updates
+
+### Approach
+
+1. **Understand OpenMLS APIs**: Deep dive into OpenMLS 0.6/0.7 API to find correct methods
+2. **Fix Core Functions First**: Identity extraction → Group loading → Member extraction
+3. **Add Proper Error Handling**: Replace unwrap/expect with proper Result handling
+4. **Test Each Fix**: Write tests to verify functionality
+5. **Document Complex Operations**: Add comments explaining MLS state transitions
+
+### Success Criteria
+
+- Zero TODOs in core functionality
+- Zero placeholder returns in production code
+- All methods return real data from MLS/SQLite storage
+- Full compliance with NIP-EE specification
+- All tests pass with real data
+
 ## Phase 4: Heavy Documentation
 
 ### Documentation Standards:
