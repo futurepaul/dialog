@@ -134,6 +134,14 @@ impl MlsService {
         
         debug_log!("MlsService: Group created successfully: {}", nostr::util::hex::encode(&group_result.group_state.group_id));
         
+        // Cache the group ID so list_groups can find it
+        self.store.cache_mls_state(
+            &group_result.group_state.group_id,
+            crate::unified_store::MlsStateType::GroupStateCache,
+            group_result.group_state.serialized_group.clone()
+        ).await.map_err(|e| DialogError::UnifiedStore(e))?;
+        debug_log!("MlsService: Group cached in event store");
+        
         // SQLite automatically persists - no need to manually save
         
         Ok(group_result)
@@ -204,14 +212,14 @@ impl MlsService {
         
         self.store.store_event(join_event).await?;
         
-        // Cache the group state so list_groups can find it (same as create_group does)
-        debug_log!("DEBUG: SQLite caching group state after welcome for group_id: {}", hex::encode(&join_result.group_state.group_id));
+        // Cache the group state so list_groups can find it
+        debug_log!("MlsService: Caching group state after welcome for group_id: {}", hex::encode(&join_result.group_state.group_id));
         self.store.cache_mls_state(
             &join_result.group_state.group_id,
             crate::unified_store::MlsStateType::GroupStateCache,
             join_result.group_state.serialized_group.clone()
         ).await.map_err(|e| DialogError::UnifiedStore(e))?;
-        debug_log!("DEBUG: SQLite group state cached successfully after welcome");
+        debug_log!("MlsService: Group state cached successfully after welcome");
         
         debug_log!("MlsService: Joined group successfully: {}", join_result.group_metadata.name);
         
@@ -302,48 +310,51 @@ impl MlsService {
     pub async fn list_groups(&self) -> Result<Vec<crate::mls::MlsGroupState>> {
         debug_log!("MlsService: Listing all groups");
         
-        // dialog_mls_sql uses list_groups_in_memory() which returns empty Vec
-        // Groups need to be tracked at the service level
-        let groups = vec![];
+        // Get all group IDs from the event store
+        let group_ids = self.store.get_all_groups().await
+            .map_err(|e| DialogError::UnifiedStore(e))?;
         
-        debug_log!("MlsService: Found {} groups", groups.len());
+        debug_log!("MlsService: Found {} group IDs in store", group_ids.len());
+        
+        // Load each group state
+        let mut groups = Vec::new();
+        for group_id in group_ids {
+            match self.load_group(&group_id).await? {
+                Some(group_state) => {
+                    debug_log!("MlsService: Loaded group {}", hex::encode(&group_id));
+                    groups.push(group_state);
+                }
+                None => {
+                    debug_log!("MlsService: Group {} in cache but not found in MLS storage", hex::encode(&group_id));
+                }
+            }
+        }
+        
+        debug_log!("MlsService: Returning {} groups", groups.len());
         Ok(groups)
     }
     
     /// Get group metadata - temporary compatibility method
     /// TODO: Remove this and have callers load group state directly
     pub async fn get_group_metadata(&self, group_id: &[u8]) -> Result<crate::mls::extension::NostrGroupDataExtension> {
-        debug_log!("MlsService: Getting group metadata (compatibility method)");
+        debug_log!("MlsService: Getting group metadata");
         
-        // Load the group to get metadata
-        let _group_state = self.load_group(group_id).await?
-            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+        // Use the DialogMls get_group_metadata method
+        let metadata = self.mls.lock().unwrap().get_group_metadata(group_id)
+            .map_err(|e| DialogError::MlsError(format!("Failed to get group metadata: {:?}", e)))?;
         
-        // For now, return a placeholder - in a real implementation, we'd extract from group state
-        // TODO: Extract actual metadata from group extensions
-        use std::collections::BTreeSet;
-        Ok(crate::mls::extension::NostrGroupDataExtension {
-            nostr_group_id: [0u8; 32], // Placeholder group ID
-            name: format!("Group {}", hex::encode(&group_id[..8])),
-            description: "Group description".to_string(),
-            admins: BTreeSet::new(),
-            relays: BTreeSet::new(),
-            image_url: None,
-            image_key: None,
-        })
+        Ok(metadata)
     }
     
     /// Get group members - temporary compatibility method
     /// TODO: Remove this and have callers load group state directly
     pub async fn get_group_members(&self, group_id: &[u8]) -> Result<Vec<(PublicKey, openmls::prelude::LeafNodeIndex)>> {
-        debug_log!("MlsService: Getting group members (compatibility method)");
+        debug_log!("MlsService: Getting group members");
         
-        // Load the group to get members
-        let _group_state = self.load_group(group_id).await?
-            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+        // Use the DialogMls get_group_members method
+        let members = self.mls.lock().unwrap().get_group_members(group_id)
+            .map_err(|e| DialogError::MlsError(format!("Failed to get group members: {:?}", e)))?;
         
-        // For now, return empty list - in a real implementation, we'd extract from group state
-        // TODO: Extract actual members from group tree
-        Ok(vec![])
+        Ok(members)
     }
 }

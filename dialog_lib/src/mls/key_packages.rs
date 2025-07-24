@@ -144,13 +144,13 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
     /// # Returns
     ///
     /// The Nostr public key if successfully extracted
-    pub fn extract_nostr_identity_from_key_package(&self, _key_package: &KeyPackage) -> Result<PublicKey> {
-        // TODO: Implement proper credential identity extraction for OpenMLS 0.6
-        // For now, return a placeholder - this needs to be fixed when we have proper API access
+    pub fn extract_nostr_identity_from_key_package(&self, key_package: &KeyPackage) -> Result<PublicKey> {
+        // Get the credential from the key package's leaf node
+        let leaf_node = key_package.leaf_node();
+        let credential = leaf_node.credential();
         
-        // Return a dummy public key for now
-        let dummy_key = PublicKey::from_slice(&[1; 32])?;
-        Ok(dummy_key)
+        // Use the existing extract_nostr_identity method which properly handles credential extraction
+        self.extract_nostr_identity(credential)
     }
 
     /// Get the required leaf node capabilities for Nostr groups
@@ -224,11 +224,15 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::SqliteDialogMls as DialogMls;
     use nostr::Keys;
+    use tempfile::TempDir;
 
     #[test]
     fn test_generate_key_package() {
-        let mls = super::DialogMls::new_in_memory().unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let mls = DialogMls::new(&db_path).unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
 
@@ -238,13 +242,15 @@ mod tests {
         assert!(!result.serialized_key_package.is_empty());
         assert_eq!(
             result.key_package.ciphersuite(),
-            super::constants::DEFAULT_CIPHERSUITE
+            super::super::constants::DEFAULT_CIPHERSUITE
         );
     }
 
     #[test]
     fn test_parse_key_package_roundtrip() {
-        let mls = super::DialogMls::new_in_memory().unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let mls = DialogMls::new(&db_path).unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
 
@@ -262,7 +268,9 @@ mod tests {
 
     #[test]
     fn test_extract_nostr_identity() {
-        let mls = super::DialogMls::new_in_memory().unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let mls = DialogMls::new(&db_path).unwrap();
         let keys = Keys::generate();
         let original_identity = keys.public_key();
 
@@ -274,17 +282,15 @@ mod tests {
             .extract_nostr_identity_from_key_package(&result.key_package)
             .unwrap();
 
-        // TODO: This test currently uses a placeholder implementation
-        // When proper credential extraction is implemented, this should pass:
-        // assert_eq!(original_identity, extracted_identity);
-        
-        // For now, just verify we get a valid public key
-        assert_eq!(extracted_identity, PublicKey::from_slice(&[1; 32]).unwrap());
+        // Verify we extracted the correct identity
+        assert_eq!(original_identity, extracted_identity);
     }
 
     #[test]
     fn test_validate_nostr_compatibility() {
-        let mls = super::DialogMls::new_in_memory().unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let mls = DialogMls::new(&db_path).unwrap();
         let keys = Keys::generate();
         let identity = keys.public_key();
 
