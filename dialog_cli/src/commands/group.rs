@@ -23,7 +23,10 @@ pub async fn create_group_with_members(
         image_key: None,
     };
     
-    let result = storage.mls_service.create_group(config).await?;
+    // Generate key package first (required for group creation)
+    let kp_result = storage.mls_service.generate_key_package().await?;
+    
+    let result = storage.mls_service.create_group(&config, &kp_result).await?;
     let group_id_hex = nostr::util::hex::encode(&result.group_state.group_id);
     
     println!("Created group: {}", group_id_hex);
@@ -49,12 +52,12 @@ pub async fn list_groups_verbose(storage: &CliStorage) -> Result<(), CliError> {
     }
     
     println!("Groups ({}):", groups.len());
-    for group_id in groups {
-        let group_id_hex = nostr::util::hex::encode(&group_id);
+    for group_state in groups {
+        let group_id_hex = nostr::util::hex::encode(&group_state.group_id);
         println!("\n  Group ID: {}", group_id_hex);
         
         // Get group metadata
-        match storage.mls_service.get_group_metadata(&group_id).await {
+        match storage.mls_service.get_group_metadata(&group_state.group_id).await {
             Ok(metadata) => {
                 println!("    Name: {}", metadata.name());
                 println!("    Description: {}", metadata.description());
@@ -65,7 +68,7 @@ pub async fn list_groups_verbose(storage: &CliStorage) -> Result<(), CliError> {
         }
         
         // Get group members
-        match storage.mls_service.get_group_members(&group_id).await {
+        match storage.mls_service.get_group_members(&group_state.group_id).await {
             Ok(members) => {
                 println!("    Members ({}):", members.len());
                 for (pubkey, leaf_index) in members {
@@ -234,8 +237,12 @@ pub async fn add_members_to_group(
     
     println!("\nAdding {} members to MLS group...", members_with_key_packages.len());
     
+    // Load group state first (required for add_members)
+    let group_state = storage.mls_service.load_group(&group_id_bytes).await?
+        .ok_or_else(|| CliError::General("Group not found".to_string()))?;
+    
     // Add members to the MLS group using dialog_lib
-    match storage.mls_service.add_members(&group_id_bytes, members_with_key_packages).await {
+    match storage.mls_service.add_members(&group_state, members_with_key_packages).await {
         Ok(result) => {
             let welcome_messages = result.welcome_messages;
             println!("✓ Successfully added members to group");

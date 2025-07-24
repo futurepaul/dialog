@@ -309,4 +309,41 @@ impl MlsService {
         debug_log!("MlsService: Found {} groups", groups.len());
         Ok(groups)
     }
+    
+    /// Get group metadata - temporary compatibility method
+    /// TODO: Remove this and have callers load group state directly
+    pub async fn get_group_metadata(&self, group_id: &[u8]) -> Result<crate::mls::extension::NostrGroupDataExtension> {
+        debug_log!("MlsService: Getting group metadata (compatibility method)");
+        
+        // Load the group to get metadata
+        let _group_state = self.load_group(group_id).await?
+            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+        
+        // For now, return a placeholder - in a real implementation, we'd extract from group state
+        // TODO: Extract actual metadata from group extensions
+        use std::collections::BTreeSet;
+        Ok(crate::mls::extension::NostrGroupDataExtension {
+            nostr_group_id: [0u8; 32], // Placeholder group ID
+            name: format!("Group {}", hex::encode(&group_id[..8])),
+            description: "Group description".to_string(),
+            admins: BTreeSet::new(),
+            relays: BTreeSet::new(),
+            image_url: None,
+            image_key: None,
+        })
+    }
+    
+    /// Get group members - temporary compatibility method
+    /// TODO: Remove this and have callers load group state directly
+    pub async fn get_group_members(&self, group_id: &[u8]) -> Result<Vec<(PublicKey, openmls::prelude::LeafNodeIndex)>> {
+        debug_log!("MlsService: Getting group members (compatibility method)");
+        
+        // Load the group to get members
+        let _group_state = self.load_group(group_id).await?
+            .ok_or_else(|| DialogError::General("Group not found".to_string()))?;
+        
+        // For now, return empty list - in a real implementation, we'd extract from group state
+        // TODO: Extract actual members from group tree
+        Ok(vec![])
+    }
 }

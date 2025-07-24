@@ -914,8 +914,8 @@ async fn main() -> Result<(), CliError> {
             if groups.is_empty() {
                 println!("No groups found");
             } else {
-                for group in groups {
-                    println!("{}", hex::encode(&group));
+                for group_state in groups {
+                    println!("{}", hex::encode(&group_state.group_id));
                 }
             }
         }

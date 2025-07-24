@@ -205,9 +205,9 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
     }
     
     println!("Watching {} groups:", groups.len());
-    for group_id in &groups {
-        let group_id_hex = nostr::util::hex::encode(group_id);
-        if let Ok(metadata) = storage.mls_service.get_group_metadata(group_id).await {
+    for group_state in &groups {
+        let group_id_hex = nostr::util::hex::encode(&group_state.group_id);
+        if let Ok(metadata) = storage.mls_service.get_group_metadata(&group_state.group_id).await {
             println!("  {} - {}", group_id_hex, metadata.name());
         } else {
             println!("  {}", group_id_hex);
@@ -225,13 +225,13 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                for group_id in &groups {
-                    let group_id_hex = nostr::util::hex::encode(group_id);
+                for group_state in &groups {
+                    let group_id_hex = nostr::util::hex::encode(&group_state.group_id);
                     
                     // Use the persistent DialogLib instance from storage
                     // This ensures we use the same MLS instance that created the key packages
                     
-                    match storage.dialog_lib()?.fetch_messages(group_id).await {
+                    match storage.dialog_lib()?.fetch_messages(&group_state.group_id).await {
                         Ok(result) => {
                             let last_count = last_message_counts.get(&group_id_hex).copied().unwrap_or(0);
                             
@@ -240,7 +240,7 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
                                 let new_messages = &result.messages[last_count..];
                                 
                                 // Get group name for display
-                                let group_name = storage.mls_service.get_group_metadata(group_id).await
+                                let group_name = storage.mls_service.get_group_metadata(&group_state.group_id).await
                                     .map(|m| m.name().to_string())
                                     .unwrap_or_else(|_| group_id_hex.clone());
                                 

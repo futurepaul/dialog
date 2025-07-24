@@ -4,13 +4,13 @@ use std::time::Duration;
 use home::home_dir;
 use nostr::{PublicKey, Keys};
 use nostr_sdk::prelude::*;
-use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib, MlsServiceBackend};
+use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib};
 use dialog_lib::mls_service::MlsService;
 use dialog_lib::types::ConnectionStatus;
 use crate::CliError;
 
 pub struct CliStorage {
-    pub mls_service: Arc<dyn MlsServiceBackend>,
+    pub mls_service: Arc<MlsService>,
     pub dialog_lib: Option<DialogLib>,  // Optional for offline operations
     pub keys: Keys,
     pub relay_url: String,
@@ -53,7 +53,7 @@ impl CliStorage {
         let identity_hex = keys.public_key().to_hex();
         let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
         let sqlite_service = MlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
-        let mls_service: Arc<dyn MlsServiceBackend> = Arc::new(sqlite_service);
+        let mls_service: Arc<MlsService> = Arc::new(sqlite_service);
         
         // No DialogLib instance for offline operations
         Ok(Self {
@@ -88,7 +88,7 @@ impl CliStorage {
         let identity_hex = keys.public_key().to_hex();
         let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
         let sqlite_service = MlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
-        let mls_backend: Arc<dyn MlsServiceBackend> = Arc::new(sqlite_service);
+        let mls_backend: Arc<MlsService> = Arc::new(sqlite_service);
         println!("🟠 CLI: Created SQLite MLS backend at {:p}", &*mls_backend);
         
         // Create persistent DialogLib instance using the MLS backend we just created
