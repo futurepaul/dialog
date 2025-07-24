@@ -5,7 +5,6 @@ use home::home_dir;
 use nostr::{PublicKey, Keys};
 use nostr_sdk::prelude::*;
 use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib, MlsServiceBackend};
-use dialog_lib::mls_service::MlsService as MemoryMlsService;
 use dialog_lib::mls_service_sqlite::SqliteMlsService;
 use dialog_lib::types::ConnectionStatus;
 use crate::CliError;
@@ -17,8 +16,6 @@ pub struct CliStorage {
     pub relay_url: String,
     pub connection_status: ConnectionStatus,
     storage_path: PathBuf,
-    #[allow(dead_code)]
-    pub use_sqlite: bool,  // Track which backend we're using
 }
 
 impl CliStorage {
@@ -30,21 +27,16 @@ impl CliStorage {
     }
     
     pub async fn new_with_sqlite(keys: Keys) -> DialogResult<Self> {
-        // Try to get relay from environment variable
-        let relay_url = std::env::var("DIALOG_RELAY")
-            .map_err(|_| DialogError::General("No relay URL available. Set DIALOG_RELAY env var".to_string()))?;
-        Self::new_with_relay_sqlite(keys, relay_url).await
+        // Alias for new() - always uses SQLite now
+        Self::new(keys).await
     }
     
     pub async fn new_offline(keys: Keys) -> DialogResult<Self> {
-        Self::new_offline_with_backend(keys, false).await
+        // Always uses SQLite now
+        Self::new_offline_sqlite(keys).await
     }
     
     pub async fn new_offline_sqlite(keys: Keys) -> DialogResult<Self> {
-        Self::new_offline_with_backend(keys, true).await
-    }
-    
-    async fn new_offline_with_backend(keys: Keys, use_sqlite: bool) -> DialogResult<Self> {
         let storage_path = get_user_storage_path(&keys.public_key())?;
         
         // Create directory if it doesn't exist
@@ -56,17 +48,12 @@ impl CliStorage {
             .map_err(|e| DialogError::General(format!("Failed to create event store: {}", e)))?;
         let store = Arc::new(store);
         
-        // Create MlsService backend
-        let mls_service: Arc<dyn MlsServiceBackend> = if use_sqlite {
-            // Use per-identity database to avoid conflicts (like whitenoise does)
-            let identity_hex = keys.public_key().to_hex();
-            let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
-            let sqlite_service = SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
-            Arc::new(sqlite_service) as Arc<dyn MlsServiceBackend>
-        } else {
-            let memory_service = MemoryMlsService::new_with_restoration(store.clone(), keys.clone()).await?;
-            Arc::new(memory_service) as Arc<dyn MlsServiceBackend>
-        };
+        // Create MlsService backend (SQLite only now)
+        // Use per-identity database to avoid conflicts (like whitenoise does)
+        let identity_hex = keys.public_key().to_hex();
+        let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
+        let sqlite_service = SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
+        let mls_service: Arc<dyn MlsServiceBackend> = Arc::new(sqlite_service);
         
         // No DialogLib instance for offline operations
         Ok(Self {
@@ -76,19 +63,15 @@ impl CliStorage {
             relay_url: String::new(), // Empty since not used offline
             connection_status: ConnectionStatus::Disconnected,
             storage_path,
-            use_sqlite,
         })
     }
 
     pub async fn new_with_relay(keys: Keys, relay_url: String) -> DialogResult<Self> {
-        Self::new_with_relay_and_backend(keys, relay_url, false).await
+        // Forward to new_with_relay_sqlite - always uses SQLite now
+        Self::new_with_relay_sqlite(keys, relay_url).await
     }
     
     pub async fn new_with_relay_sqlite(keys: Keys, relay_url: String) -> DialogResult<Self> {
-        Self::new_with_relay_and_backend(keys, relay_url, true).await
-    }
-    
-    async fn new_with_relay_and_backend(keys: Keys, relay_url: String, use_sqlite: bool) -> DialogResult<Self> {
         let storage_path = get_user_storage_path(&keys.public_key())?;
         
         // Create directory if it doesn't exist
@@ -101,20 +84,12 @@ impl CliStorage {
         let store = Arc::new(store);
         
         // Create MlsService backend that will be shared between CLI and DialogLib
-        let mls_backend: Arc<dyn MlsServiceBackend> = if use_sqlite {
-            // Use per-identity database to avoid conflicts (like whitenoise does)
-            let identity_hex = keys.public_key().to_hex();
-            let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
-            let sqlite_service = SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
-            let backend = Arc::new(sqlite_service) as Arc<dyn MlsServiceBackend>;
-            println!("🟠 CLI: Created SQLite MLS backend at {:p}", &*backend);
-            backend
-        } else {
-            let memory_service = MemoryMlsService::new_with_restoration(store.clone(), keys.clone()).await?;
-            let backend = Arc::new(memory_service) as Arc<dyn MlsServiceBackend>;
-            println!("🟠 CLI: Created Memory MLS backend at {:p}", &*backend);
-            backend
-        };
+        // Use per-identity database to avoid conflicts (like whitenoise does)
+        let identity_hex = keys.public_key().to_hex();
+        let db_path = storage_path.join(format!("mls_{}.db", identity_hex));
+        let sqlite_service = SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), db_path).await?;
+        let mls_backend: Arc<dyn MlsServiceBackend> = Arc::new(sqlite_service);
+        println!("🟠 CLI: Created SQLite MLS backend at {:p}", &*mls_backend);
         
         // Create persistent DialogLib instance using the MLS backend we just created
         println!("🟠 CLI: Creating DialogLib with MLS backend: {:p}", &*mls_backend);
@@ -133,7 +108,6 @@ impl CliStorage {
             relay_url,
             connection_status: ConnectionStatus::Disconnected,
             storage_path,
-            use_sqlite,
         })
     }
     

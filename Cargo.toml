@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "dialog_cli", "dialog_lib", "dialog_mls", "dialog_mls_sql", "dialog_tui", "integration",
+    "dialog_cli", "dialog_lib", "dialog_mls_sql", "dialog_tui", "integration",
 ]
 exclude = ["openmls-fork", "test_sqlite_demo"]
 resolver = "2"
@@ -15,8 +15,7 @@ repository = "https://github.com/yourusername/denoise"
 [workspace.dependencies]
 # Common dependencies used across the workspace
 nostr = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79", features = [ "std" ] }
-# MLS implementation - using our own dialog_mls
-dialog_mls = { path = "dialog_mls" }
+# MLS implementation - SQLite only now
 nostr-sdk = { version = "0.42", git="https://github.com/rust-nostr/nostr", rev="c4d16c691f5bc03448cf95bb8b2f59f7d5d0ca79", features = [
     "lmdb",
     "nip04",

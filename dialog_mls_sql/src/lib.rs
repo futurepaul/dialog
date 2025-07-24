@@ -9,7 +9,6 @@ use nostr::{PublicKey, UnsignedEvent};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::types::Ciphersuite;
-use openmls_traits::storage::StorageProvider;
 
 pub mod constants;
 pub mod crypto_provider;

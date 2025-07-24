@@ -13,7 +13,7 @@ use dialog_mls_sql::{
     GroupCreationResult as SqlGroupCreationResult, UpdateGroupResult as SqlUpdateGroupResult,
     DecryptionResult as SqlDecryptionResult, JoinGroupResult as SqlJoinGroupResult
 };
-use dialog_mls::{
+use dialog_mls_sql::{
     NostrGroupConfigData, GroupCreationResult, KeyPackageResult,
     DecryptionResult, JoinGroupResult, UpdateGroupResult, MlsGroupState,
     extension::NostrGroupDataExtension

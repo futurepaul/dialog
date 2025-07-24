@@ -1,5 +1,5 @@
-use dialog_lib::{DialogError, UnifiedEventStore, mls_service::MlsService};
-use dialog_mls::NostrGroupConfigData;
+use dialog_lib::{DialogError, UnifiedEventStore, mls_service_sqlite::SqliteMlsService};
+use dialog_mls_sql::NostrGroupConfigData;
 use nostr::Keys;
 use std::fs;
 use std::sync::Arc;
@@ -14,7 +14,8 @@ async fn test_key_package_generation() -> Result<(), DialogError> {
     
     let store = UnifiedEventStore::new(&db_path, keys.clone())?;
     let store = Arc::new(store);
-    let mls_service = MlsService::new(store, keys.clone());
+    let mls_db_path = temp_dir.path().join("mls.db");
+    let mls_service = SqliteMlsService::new_with_restoration(store, keys.clone(), mls_db_path).await?;
     
     // Generate multiple key packages
     let mut packages = Vec::new();
@@ -46,7 +47,8 @@ async fn test_group_creation() -> Result<(), DialogError> {
     
     let store = UnifiedEventStore::new(&db_path, alice_keys.clone())?;
     let store = Arc::new(store);
-    let alice_mls = MlsService::new(store, alice_keys.clone());
+    let alice_mls_db = temp_dir.path().join("alice_mls.db");
+    let alice_mls = SqliteMlsService::new_with_restoration(store, alice_keys.clone(), alice_mls_db).await?;
     
     // Create a simple group
     let config = NostrGroupConfigData {
@@ -82,7 +84,8 @@ async fn test_message_sending() -> Result<(), DialogError> {
     
     let store = UnifiedEventStore::new(&db_path, alice_keys.clone())?;
     let store = Arc::new(store);
-    let alice_mls = MlsService::new(store, alice_keys.clone());
+    let alice_mls_db = temp_dir.path().join("alice_mls.db");
+    let alice_mls = SqliteMlsService::new_with_restoration(store, alice_keys.clone(), alice_mls_db).await?;
     
     // Create a group
     let config = NostrGroupConfigData {
@@ -121,7 +124,8 @@ async fn test_group_members() -> Result<(), DialogError> {
     
     let store = UnifiedEventStore::new(&db_path, alice_keys.clone())?;
     let store = Arc::new(store);
-    let alice_mls = MlsService::new(store, alice_keys.clone());
+    let alice_mls_db = temp_dir.path().join("alice_mls.db");
+    let alice_mls = SqliteMlsService::new_with_restoration(store, alice_keys.clone(), alice_mls_db).await?;
     
     // Create a group
     let config = NostrGroupConfigData {
@@ -160,7 +164,8 @@ async fn test_process_message_error_handling() -> Result<(), DialogError> {
     
     let store = UnifiedEventStore::new(&db_path, alice_keys.clone())?;
     let store = Arc::new(store);
-    let alice_mls = MlsService::new(store, alice_keys.clone());
+    let alice_mls_db = temp_dir.path().join("alice_mls.db");
+    let alice_mls = SqliteMlsService::new_with_restoration(store, alice_keys.clone(), alice_mls_db).await?;
     
     // Try to send a message to a non-existent group
     let fake_group_id = vec![0u8; 32];

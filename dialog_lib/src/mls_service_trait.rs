@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use nostr::{EventId, PublicKey};
-use dialog_mls::{
+use dialog_mls_sql::{
     NostrGroupConfigData, GroupCreationResult, KeyPackageResult,
     DecryptionResult, JoinGroupResult, UpdateGroupResult, MlsGroupState,
     extension::NostrGroupDataExtension

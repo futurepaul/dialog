@@ -6,7 +6,6 @@ pub mod debug;
 pub mod unified_store;
 pub mod mls_events;
 pub mod mls_events_extended;
-pub mod mls_service;
 pub mod mls_service_sqlite;
 pub mod mls_service_init;
 pub mod mls_service_trait;
@@ -23,7 +22,6 @@ mod tests;
 // Re-export commonly used types
 pub use types::*;
 pub use errors::*;
-pub use service::MlsService;
 pub use config::DialogConfig;
 pub use mls_service_trait::MlsServiceBackend;
 
@@ -103,6 +101,8 @@ impl DialogLib {
     
     /// Internal constructor
     async fn new_internal(keys: Keys, relay_url: String, storage_path: Option<PathBuf>) -> Result<Self> {
+        // Clone storage_path for later use
+        let storage_path_cloned = storage_path.clone();
         // Create storage - either ephemeral or persistent
         let store = if let Some(path) = storage_path {
             // Create directory if it doesn't exist
@@ -119,9 +119,16 @@ impl DialogLib {
         
         let store = Arc::new(store);
         
-        // Create MLS service with full state restoration
+        // Create MLS service (SQLite only now)
+        // Use per-identity database path
+        let mls_db_path = if let Some(ref path) = storage_path_cloned {
+            path.join(format!("mls_{}.db", keys.public_key().to_hex()))
+        } else {
+            // Use temp directory for in-memory event store cases
+            std::env::temp_dir().join(format!("dialog_mls_{}.db", keys.public_key().to_hex()))
+        };
         let mls_service = Arc::new(
-            mls_service::MlsService::new_with_restoration(store.clone(), keys.clone()).await
+            mls_service_sqlite::SqliteMlsService::new_with_restoration(store.clone(), keys.clone(), mls_db_path).await
                 .map_err(|e| DialogError::General(format!("Failed to create MLS service: {}", e)))?
         );
         
@@ -412,7 +419,7 @@ impl DialogLib {
     /// Create a new conversation
     pub async fn create_conversation(&self, name: &str, participants: Vec<PublicKey>) -> Result<String> {
         // Create group config
-        let config = dialog_mls::NostrGroupConfigData {
+        let config = dialog_mls_sql::NostrGroupConfigData {
             name: name.to_string(),
             description: format!("Group chat: {}", name),
             admins: vec![self.keys.public_key()],
@@ -987,31 +994,8 @@ impl DialogLib {
                 let kp_bytes = hex::decode(&kp_event.content)
                     .map_err(|e| DialogError::Serialization(format!("Invalid key package hex: {}", e)))?;
                 
-                // Debug: Calculate the hash reference of the key package Alice is using
-                use openmls::prelude::*;
-                use openmls::prelude::tls_codec::Deserialize;
-                match KeyPackageIn::tls_deserialize(&mut kp_bytes.as_slice()) {
-                    Ok(key_package_in) => {
-                        // Create a crypto provider for validation
-                        let crypto_provider = dialog_mls::crypto_provider::DialogMlsProvider::new();
-                        match key_package_in.validate(
-                            crypto_provider.crypto(),
-                            ProtocolVersion::default()
-                        ) {
-                            Ok(key_package) => {
-                                match key_package.hash_ref(crypto_provider.crypto()) {
-                                    Ok(hash_ref) => {
-                                        debug_log!("Alice fetched key package with hash_ref: {} (from event {})", 
-                                                 hex::encode(hash_ref.as_slice()), kp_event.id);
-                                    }
-                                    Err(e) => debug_log!("Failed to get hash ref: {:?}", e),
-                                }
-                            }
-                            Err(e) => debug_log!("Failed to validate key package: {:?}", e),
-                        }
-                    }
-                    Err(e) => debug_log!("Failed to deserialize key package: {:?}", e),
-                }
+                // Debug: Log key package event ID
+                debug_log!("Alice fetched key package from event {}", kp_event.id);
                 
                 members_with_kp.push((pubkey, kp_bytes));
             } else {
