@@ -419,7 +419,7 @@ impl MlsServiceBackend for SqliteMlsService {
             signature_scheme
         ).ok_or_else(|| crate::DialogError::General("Failed to load signature keypair for group".to_string()))?;
         
-        let (_ciphertext, event_id) = self.send_message(&group_state, &signature_keypair, content).await?;
+        let (_ciphertext, event_id) = SqliteMlsService::send_message(self, &group_state, &signature_keypair, content).await?;
         
         Ok(event_id)
     }
@@ -429,7 +429,7 @@ impl MlsServiceBackend for SqliteMlsService {
         let group_state = self.load_group(group_id).await?
             .ok_or_else(|| crate::DialogError::General("Group not found".to_string()))?;
         
-        let sql_result = self.decrypt_message(&group_state, ciphertext).await?;
+        let sql_result = SqliteMlsService::decrypt_message(self, &group_state, ciphertext).await?;
         
         // Convert SQL result to dialog_mls result
         Ok(DecryptionResult {
@@ -465,7 +465,7 @@ impl MlsServiceBackend for SqliteMlsService {
             our_signature_scheme: group_state.our_signature_scheme,
         };
         
-        let sql_result = self.add_members(&sql_group_state, key_packages).await?;
+        let sql_result = SqliteMlsService::add_members(self, &sql_group_state, key_packages).await?;
         
         // Convert SQL result to dialog_mls result
         Ok(UpdateGroupResult {
