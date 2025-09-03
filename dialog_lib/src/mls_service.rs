@@ -236,6 +236,14 @@ impl MlsService {
         message: &str
     ) -> Result<(Vec<u8>, EventId)> {
         debug_log!("MlsService: Sending message to group");
+        debug_log!("MlsService: Current group epoch for sending: {}", group_state.epoch);
+        
+        // Get the Nostr group ID from the extension
+        let group_metadata = self.get_group_metadata(&group_state.group_id).await?;
+        let nostr_group_id = nostr::util::hex::encode(&group_metadata.nostr_group_id);
+        eprintln!("MlsService: MLS group ID: {}", hex::encode(&group_state.group_id));
+        eprintln!("MlsService: Nostr group ID from extension: {}", &nostr_group_id);
+        debug_log!("MlsService: Using Nostr group ID for h tag: {}", &nostr_group_id);
         
         let encryption_result = self.mls.lock().unwrap().encrypt_message(
             &group_state.group_id,
@@ -244,16 +252,45 @@ impl MlsService {
         ).map_err(|e| DialogError::MlsError(format!("Failed to encrypt message: {:?}", e)))?;
         
         // Create and store encrypted message event
+        // Per NIP-EE spec: use ephemeral keypair and double encryption (MLS + NIP-44)
+        
+        // Step 1: Derive NIP-44 keys from exporter_secret (as per NIP-EE spec)
+        eprintln!("MlsService send: Using exporter secret (first 16 bytes): {:?}", &encryption_result.exporter_secret[..16]);
+        let secret_key = nostr::secp256k1::SecretKey::from_slice(&encryption_result.exporter_secret)
+            .map_err(|e| DialogError::General(format!("Invalid exporter secret: {}", e)))?;
+        let nip44_keys = nostr::Keys::new(secret_key.into());
+        eprintln!("MlsService send: Derived pubkey for NIP-44: {}", nip44_keys.public_key());
+        
+        // Step 2: NIP-44 encrypt the MLS ciphertext using exporter secret keys
+        eprintln!("MlsService send: MLS ciphertext {} bytes", encryption_result.mls_ciphertext.len());
+        
+        let nip44_encrypted_content = nostr::nips::nip44::encrypt(
+            nip44_keys.secret_key(),
+            &nip44_keys.public_key(),
+            &encryption_result.mls_ciphertext,
+            nostr::nips::nip44::Version::default()
+        ).map_err(|e| DialogError::General(format!("NIP-44 encryption failed: {}", e)))?;
+        
+        // Step 3: Create event with ephemeral keys and NIP-44 encrypted content
+        let ephemeral_keys = nostr::Keys::generate();
         let message_event = EventBuilder::new(
-            Kind::Custom(10553),
-            nostr::util::hex::encode(&encryption_result.mls_ciphertext),
+            crate::event_kinds::MLS_GROUP_MESSAGE, // Kind 445
+            nip44_encrypted_content,
         )
-        .tags([
-            Tag::custom(TagKind::custom("h"), vec![nostr::util::hex::encode(&group_state.group_id)]),
-            Tag::custom(TagKind::custom("epoch"), vec![group_state.epoch.to_string()]),
-            Tag::custom(TagKind::custom("sender"), vec![self.keys.public_key().to_hex()]),
-        ])
-        .sign_with_keys(&self.keys)?;
+        .tag(Tag::parse(["h", &nostr_group_id]).map_err(|e| DialogError::General(format!("Failed to parse h tag: {}", e)))?)
+        .sign_with_keys(&ephemeral_keys)?;
+        
+        // Use eprintln for immediate visibility during debugging
+        eprintln!("MlsService: Created message event with:");
+        eprintln!("  Event ID: {}", message_event.id);
+        eprintln!("  Kind: {}", message_event.kind);
+        eprintln!("  Tags: {:?}", message_event.tags);
+        for tag in message_event.tags.iter() {
+            eprintln!("  Tag kind: {:?}", tag.kind());
+            if let Some(content) = tag.content() {
+                eprintln!("    Tag content: {}", content);
+            }
+        }
         
         let event_id = message_event.id;
         self.store.store_event(message_event).await?;
@@ -356,5 +393,35 @@ impl MlsService {
             .map_err(|e| DialogError::MlsError(format!("Failed to get group members: {:?}", e)))?;
         
         Ok(members)
+    }
+    
+    /// Load a group by its Nostr group ID (32 bytes)
+    /// Returns the MLS group state if found
+    pub async fn load_group_by_nostr_id(&self, nostr_group_id: &[u8]) -> Result<Option<crate::mls::MlsGroupState>> {
+        debug_log!("MlsService: Loading group by Nostr ID: {}", nostr::util::hex::encode(nostr_group_id));
+        
+        // List all groups and find the one with matching Nostr group ID
+        let groups = self.list_groups().await?;
+        debug_log!("MlsService: Found {} groups to search through", groups.len());
+        
+        for group in groups {
+            debug_log!("MlsService: Checking group with MLS ID: {}", hex::encode(&group.group_id));
+            match self.get_group_metadata(&group.group_id).await {
+                Ok(metadata) => {
+                    debug_log!("MlsService: Group has Nostr ID: {}", hex::encode(&metadata.nostr_group_id));
+                    if metadata.nostr_group_id == nostr_group_id {
+                        debug_log!("MlsService: Found group with matching Nostr ID");
+                        return Ok(Some(group));
+                    }
+                }
+                Err(e) => {
+                    debug_log!("MlsService: Failed to get metadata for group {}: {:?}", 
+                        hex::encode(&group.group_id), e);
+                }
+            }
+        }
+        
+        debug_log!("MlsService: No group found with Nostr ID: {}", hex::encode(nostr_group_id));
+        Ok(None)
     }
 }

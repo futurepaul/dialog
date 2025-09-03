@@ -1,5 +1,5 @@
 use crate::{CliError, CliStorage};
-use nostr::PublicKey;
+use crate::utils::parse_pubkey;
 
 pub async fn add_contact(
     storage: &CliStorage,
@@ -8,12 +8,12 @@ pub async fn add_contact(
 ) -> Result<(), CliError> {
     println!("Adding contact: {}", pubkey);
     
-    // Validate pubkey format
-    let _pk = PublicKey::from_hex(pubkey)
-        .map_err(|_| CliError::General("Invalid public key format".to_string()))?;
+    // Validate pubkey format (supports both hex and npub)
+    let pk = parse_pubkey(pubkey)
+        .map_err(|e| CliError::General(format!("Invalid public key format: {}", e)))?;
     
     // Add contact using dialog_lib
-    storage.dialog_lib()?.add_contact(pubkey).await
+    storage.dialog_lib()?.add_contact(&pk.to_hex()).await
         .map_err(|e| CliError::General(format!("Failed to add contact: {}", e)))?;
     
     if let Some(name) = name {
@@ -42,7 +42,10 @@ pub async fn list_contacts(
     println!("\n--- Contacts ({}) ---", contacts.len());
     
     for contact in contacts {
-        println!("\nPublic key: {}", contact.pubkey.to_hex());
+        use nostr::ToBech32;
+        let npub = contact.pubkey.to_bech32()
+            .unwrap_or_else(|_| contact.pubkey.to_hex());
+        println!("\nPublic key: {}", npub);
         
         if let Some(name) = &contact.name {
             println!("  Name: {}", name);
@@ -72,9 +75,9 @@ pub async fn remove_contact(
 ) -> Result<(), CliError> {
     println!("Removing contact: {}", pubkey);
     
-    // Validate pubkey format
-    let _pk = PublicKey::from_hex(pubkey)
-        .map_err(|_| CliError::General("Invalid public key format".to_string()))?;
+    // Validate pubkey format (supports both hex and npub)
+    let _pk = parse_pubkey(pubkey)
+        .map_err(|e| CliError::General(format!("Invalid public key format: {}", e)))?;
     
     // TODO: Implement contact removal
     // This would involve:

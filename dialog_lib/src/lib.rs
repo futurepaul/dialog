@@ -309,10 +309,22 @@ impl DialogLib {
         
         for group_state in group_states {
             // For now, we'll create basic conversation info
-            // TODO: Fetch group metadata from events
+            // Get group metadata to have proper name and Nostr group ID
+            let (name, id) = match self.mls_service.get_group_metadata(&group_state.group_id).await {
+                Ok(metadata) => {
+                    // Use the Nostr group ID (32 bytes) from the extension
+                    (metadata.name().to_string(), hex::encode(&metadata.nostr_group_id))
+                },
+                Err(_) => {
+                    // Fallback if metadata fetch fails
+                    let mls_id_hex = hex::encode(&group_state.group_id);
+                    (format!("Group {}", &mls_id_hex[..8]), mls_id_hex)
+                }
+            };
+            
             let conversation = Conversation {
-                id: hex::encode(&group_state.group_id),
-                name: format!("Group {}", hex::encode(&group_state.group_id[..8])), // Placeholder
+                id,
+                name,
                 participants: vec![], // TODO: Extract from group state
                 last_message: None, // TODO: Implement last message fetching
                 unread_count: 0,   // TODO: Implement unread tracking
@@ -607,11 +619,34 @@ impl DialogLib {
             debug_log!("🟢 DialogLib - Generating key package {} of {}", i + 1, count);
             let kp_result = self.mls_service.generate_key_package().await?;
             
-            // Create key package event
+            // Extract information from the key package for tags
+            let key_package = &kp_result.key_package;
+            let ciphersuite = key_package.ciphersuite();
+            let extensions = key_package.leaf_node().capabilities().extensions();
+            
+            // Format extensions as a comma-separated string
+            let extensions_str = extensions.iter()
+                .map(|ext| match ext {
+                    openmls::extensions::ExtensionType::RequiredCapabilities => "RequiredCapabilities".to_string(),
+                    openmls::extensions::ExtensionType::LastResort => "LastResort".to_string(),
+                    openmls::extensions::ExtensionType::RatchetTree => "RatchetTree".to_string(),
+                    openmls::extensions::ExtensionType::Unknown(id) => format!("Unknown({})", id),
+                    _ => format!("{:?}", ext),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            
+            // Create key package event with all required tags per NIP-EE
             let event = EventBuilder::new(
                 Kind::Custom(443),
                 hex::encode(&kp_result.serialized_key_package)
             )
+            .tags([
+                Tag::custom(TagKind::custom("mls_protocol_version"), vec!["1.0".to_string()]),
+                Tag::custom(TagKind::custom("mls_ciphersuite"), vec![(ciphersuite as u16).to_string()]),
+                Tag::custom(TagKind::custom("mls_extensions"), vec![extensions_str]),
+                Tag::custom(TagKind::custom("relays"), vec![self.relay_url.clone()]),
+            ])
             .sign_with_keys(&self.keys)
             .map_err(|e| DialogError::General(format!("Failed to create key package event: {}", e)))?;
             
@@ -804,7 +839,15 @@ impl DialogLib {
         // Build filter for group messages - need to handle both memory and SQLite backends
         // Memory backend uses Kind::PrivateDirectMessage (4) with base64 encoding
         // SQLite backend uses Kind::Custom(10553) with hex encoding
-        let group_id_hex = hex::encode(group_id);
+        
+        // Get the Nostr group ID from the extension (NIP-EE spec requires 32-byte ID)
+        eprintln!("fetch_messages called with group_id: {}", hex::encode(group_id));
+        let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
+        let nostr_group_id_hex = hex::encode(&group_metadata.nostr_group_id);
+        eprintln!("fetch_messages: MLS group ID: {}", hex::encode(group_id));
+        eprintln!("fetch_messages: Nostr group ID from extension: {}", &nostr_group_id_hex);
+        debug_log!("Using Nostr group ID for filter: {}", &nostr_group_id_hex);
+        
         let filter = Filter::new()
             .kinds(vec![
                 Kind::PrivateDirectMessage,  // Memory backend (4)
@@ -813,33 +856,75 @@ impl DialogLib {
             ])
             .custom_tag(
                 SingleLetterTag::lowercase(Alphabet::H), 
-                group_id_hex.clone()
+                nostr_group_id_hex.clone()
             )
             .limit(50); // Reasonable default limit
         
         debug_log!("Building filter for message query:");
         debug_log!("  Kinds: [4, 10553, 445]");
-        debug_log!("  h-tag value: {}", group_id_hex);
+        debug_log!("  h-tag value: {}", nostr_group_id_hex);
         debug_log!("  Limit: 50");
         
         // Query events from local storage first
         let mut events = match self.store.query_events(filter.clone()).await {
-            Ok(events) => events,
+            Ok(events) => {
+                events
+            },
             Err(e) => {
                 debug_log!("Failed to query local events: {}", e);
                 Vec::new()
             }
         };
         
-        debug_log!("Found {} events in local storage", events.len());
+        eprintln!("Found {} events in local storage", events.len());
         
         // If connected to relay, also query from relay
         if *self.connection_status.read().await == ConnectionStatus::Connected {
-            debug_log!("Querying relay for messages...");
+            eprintln!("Querying relay for messages...");
+            
+            // Let's also query WITHOUT the h-tag filter to see if there are ANY events
+            let broad_filter = Filter::new()
+                .kinds(vec![
+                    Kind::PrivateDirectMessage,  // Memory backend (4)
+                    Kind::Custom(10553),         // SQLite backend  
+                    event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
+                ])
+                .limit(100);
+            
+            eprintln!("First doing broad query without h-tag filter to see all events...");
+            match self.client.fetch_events(broad_filter, Duration::from_secs(5)).await {
+                Ok(all_events) => {
+                    let all_event_vec: Vec<nostr::Event> = all_events.into_iter().collect();
+                    eprintln!("Found {} total events of our kinds on relay", all_event_vec.len());
+                    
+                    // Check which have our h-tag
+                    let mut matching_count = 0;
+                    for event in &all_event_vec {
+                        eprintln!("Event {} kind {} has {} tags", event.id, event.kind, event.tags.len());
+                        for tag in event.tags.iter() {
+                            if tag.kind() == nostr::TagKind::SingleLetter(nostr::SingleLetterTag::lowercase(nostr::Alphabet::H)) {
+                                if let Some(h_value) = tag.content() {
+                                    eprintln!("  Event {} has h-tag: {}", event.id, h_value);
+                                    if h_value == nostr_group_id_hex {
+                                        matching_count += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    eprintln!("Of those, {} have our h-tag: {}", matching_count, nostr_group_id_hex);
+                }
+                Err(e) => {
+                    debug_log!("Failed to do broad query: {}", e);
+                }
+            }
+            
+            // Now do the filtered query
+            eprintln!("Now querying with h-tag filter for: {}", nostr_group_id_hex);
             match self.client.fetch_events(filter, Duration::from_secs(5)).await {
                 Ok(relay_events) => {
                     let relay_event_vec: Vec<nostr::Event> = relay_events.into_iter().collect();
-                    debug_log!("Found {} events from relay", relay_event_vec.len());
+                    eprintln!("Found {} events from relay with h-tag filter", relay_event_vec.len());
                     
                     // Store relay events locally for future offline access
                     for event in &relay_event_vec {
@@ -863,13 +948,29 @@ impl DialogLib {
         let mut seen_ids = std::collections::HashSet::new();
         events.retain(|event| seen_ids.insert(event.id));
         
-        debug_log!("Found {} potential message events", events.len());
+        let total_events = events.len();
+        eprintln!("Found {} potential message events after dedup", total_events);
+        
+        // List all events we found for debugging
+        for (i, event) in events.iter().enumerate() {
+            debug_log!("Event {}: id={}, kind={}, created_at={}, content_len={}", 
+                i + 1, event.id, event.kind, event.created_at, event.content.len());
+            
+            // Show h tag if present
+            for tag in event.tags.iter() {
+                if tag.kind() == nostr::TagKind::SingleLetter(nostr::SingleLetterTag::lowercase(nostr::Alphabet::H)) {
+                    if let Some(h_value) = tag.content() {
+                        debug_log!("  h-tag: {}", h_value);
+                    }
+                }
+            }
+        }
         
         let mut messages = Vec::new();
         
         // Process each event and attempt to decrypt
-        for event in events {
-            debug_log!("Processing event {} (kind: {})", event.id, event.kind);
+        for (idx, event) in events.into_iter().enumerate() {
+            eprintln!("Processing event #{} {} (kind: {})", idx + 1, event.id, event.kind);
             
             // Decode the ciphertext based on the event kind
             let ciphertext = if event.kind == Kind::PrivateDirectMessage {
@@ -891,14 +992,72 @@ impl DialogLib {
                     }
                 }
             } else if event.kind == event_kinds::MLS_GROUP_MESSAGE {
-                // Standard MLS: try hex first, then base64
-                if let Ok(data) = hex::decode(&event.content) {
-                    data
-                } else if let Ok(data) = nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
-                    data
-                } else {
-                    debug_log!("Failed to decode content from MLS event {}", event.id);
-                    continue;
+                // Standard MLS: NIP-44 encrypted MLS content (as per NIP-EE spec)
+                // First decrypt NIP-44 layer using exporter_secret-derived keys
+                
+                eprintln!("Event content (first 100 chars): {}", &event.content.chars().take(100).collect::<String>());
+                eprintln!("Event content length: {}", event.content.len());
+                eprintln!("Event author (ephemeral key): {}", event.pubkey);
+                
+                // Get the group state to access exporter secrets
+                let group_state = match self.mls_service.load_group(group_id).await? {
+                    Some(state) => state,
+                    None => {
+                        debug_log!("Group not found for NIP-44 decryption, skipping");
+                        continue;
+                    }
+                };
+                
+                debug_log!("Current group epoch: {}", group_state.epoch);
+                
+                // Try to decrypt with current and previous epoch secrets
+                let mut nip44_decrypted = None;
+                eprintln!("Group has {} epoch secrets available: {:?}", 
+                    group_state.exporter_secrets.len(), 
+                    group_state.exporter_secrets.keys().collect::<Vec<_>>());
+                
+                for (epoch, exporter_secret) in group_state.exporter_secrets.iter().rev() {
+                    eprintln!("Trying to decrypt with epoch {} exporter secret", epoch);
+                    eprintln!("  Exporter secret (first 16 bytes): {:?}", &exporter_secret[..16]);
+                    
+                    // Derive NIP-44 keys from exporter secret
+                    if let Ok(secret_key) = nostr::secp256k1::SecretKey::from_slice(exporter_secret) {
+                        let nip44_keys = nostr::Keys::new(secret_key.into());
+                        eprintln!("  Derived pubkey: {}", nip44_keys.public_key());
+                        
+                        // Try to decrypt NIP-44 layer
+                        // NIP-44: Both sender and receiver use the same exporter-derived keypair
+                        // Use decrypt_to_bytes to handle binary MLS ciphertext
+                        match nostr::nips::nip44::decrypt_to_bytes(
+                            nip44_keys.secret_key(),
+                            &nip44_keys.public_key(),  // Use the exporter-derived public key (same for all group members)
+                            event.content.clone()
+                        ) {
+                            Ok(mls_ciphertext) => {
+                                eprintln!("  Successfully decrypted NIP-44 layer with epoch {}, got {} bytes", epoch, mls_ciphertext.len());
+                                nip44_decrypted = Some(mls_ciphertext);
+                                break;
+                            }
+                            Err(e) => {
+                                eprintln!("  Failed with epoch {}: {:?}", epoch, e);
+                                // If it's InvalidHmac, it might be that we're using the wrong epoch
+                                // Continue trying other epochs
+                            }
+                        }
+                    } else {
+                        eprintln!("  Failed to create secret key from exporter secret");
+                    }
+                }
+                
+                match nip44_decrypted {
+                    Some(data) => {
+                        eprintln!("Successfully decrypted NIP-44 layer, {} bytes", data.len());
+                        data
+                    },
+                    None => {
+                        eprintln!("Failed to decrypt NIP-44 layer for event {}", event.id);
+                        continue;
+                    }
                 }
             } else {
                 debug_log!("Unexpected event kind {} for event {}", event.kind, event.id);
@@ -907,20 +1066,46 @@ impl DialogLib {
             
             debug_log!("Decoded {} bytes of ciphertext from event {}", ciphertext.len(), event.id);
             
-            // PHASE 3 FLATTENING: Load group state for decryption
-            // Previously hidden behind trait abstraction
-            let group_state = match self.mls_service.load_group(group_id).await? {
-                Some(state) => state,
-                None => {
-                    debug_log!("Group not found for message, skipping");
-                    continue;
+            // PHASE 3 FLATTENING: Load group state for MLS decryption
+            // Note: For MLS_GROUP_MESSAGE events, we already loaded the group state above
+            let group_state = if event.kind == event_kinds::MLS_GROUP_MESSAGE {
+                // We already loaded it for NIP-44 decryption
+                match self.mls_service.load_group(group_id).await? {
+                    Some(state) => state,
+                    None => {
+                        debug_log!("Group not found for MLS decryption, skipping");
+                        continue;  
+                    }
+                }
+            } else {
+                // Load group state for other event types
+                match self.mls_service.load_group(group_id).await? {
+                    Some(state) => state,
+                    None => {
+                        debug_log!("Group not found for message, skipping");
+                        continue;
+                    }
                 }
             };
             
             // Attempt to decrypt the message using the MLS service
+            eprintln!("Attempting MLS decryption with {} bytes of ciphertext", ciphertext.len());
             match self.mls_service.decrypt_message(&group_state, &ciphertext).await {
                 Ok(decryption_result) => {
-                    debug_log!("Successfully decrypted message from event {}", event.id);
+                    eprintln!("Successfully decrypted MLS message from event {}", event.id);
+                    
+                    // If decryption resulted in updated group state (commit was processed), 
+                    // we need to update the cached state to preserve new exporter secrets
+                    if let Some(ref new_state) = decryption_result.updated_state {
+                        debug_log!("Group state updated to epoch {}, caching new state", new_state.epoch);
+                        if let Err(e) = self.store.cache_mls_state(
+                            &new_state.group_id,
+                            crate::unified_store::MlsStateType::GroupStateCache,
+                            new_state.serialized_group.clone()
+                        ).await {
+                            debug_log!("Failed to cache updated group state: {}", e);
+                        }
+                    }
                     
                     // Convert decrypted content to string
                     let content = match String::from_utf8(decryption_result.plaintext) {
@@ -943,7 +1128,7 @@ impl DialogLib {
                     messages.push(message);
                 }
                 Err(e) => {
-                    debug_log!("Failed to decrypt message from event {}: {}", event.id, e);
+                    eprintln!("Failed to decrypt message from event {}: {}", event.id, e);
                     // Don't fail the entire operation for one bad message
                     continue;
                 }
@@ -953,7 +1138,13 @@ impl DialogLib {
         // Sort messages by timestamp (oldest first)
         messages.sort_by_key(|msg| msg.timestamp);
         
-        debug_log!("Successfully retrieved {} decrypted messages for group", messages.len());
+        debug_log!("=== FETCH MESSAGES SUMMARY ===");
+        debug_log!("Total events found: {}", total_events);
+        debug_log!("Successfully decrypted: {}", messages.len());
+        debug_log!("Failed to decrypt: {}", total_events - messages.len());
+        debug_log!("Group ID filter: {}", hex::encode(group_id));
+        debug_log!("Nostr Group ID filter: {}", hex::encode(&group_metadata.nostr_group_id));
+        debug_log!("==============================");
         
         Ok(MessageFetchResult {
             messages,

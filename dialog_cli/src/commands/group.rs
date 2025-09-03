@@ -1,6 +1,7 @@
 use crate::{CliError, CliStorage};
+use crate::utils::{parse_pubkey, parse_pubkey_list};
 use dialog_lib::mls::NostrGroupConfigData;
-use nostr::{PublicKey, Kind};
+use nostr::{PublicKey, Kind, EventId};
 use nostr_sdk::prelude::*;
 
 pub async fn create_group_with_members(
@@ -27,16 +28,18 @@ pub async fn create_group_with_members(
     let kp_result = storage.mls_service.generate_key_package().await?;
     
     let result = storage.mls_service.create_group(&config, &kp_result).await?;
-    let group_id_hex = nostr::util::hex::encode(&result.group_state.group_id);
     
-    println!("Created group: {}", group_id_hex);
+    // Get the Nostr group ID from the metadata (32 bytes) instead of MLS group ID (16 bytes)
+    let group_metadata = storage.mls_service.get_group_metadata(&result.group_state.group_id).await?;
+    let nostr_group_id_hex = nostr::util::hex::encode(&group_metadata.nostr_group_id);
+    
+    println!("Created group: {}", nostr_group_id_hex);
     println!("Group epoch: {}", result.group_state.epoch);
     
     // Add members if specified
     if let Some(member_list) = members {
         println!("Adding members to group...");
-        let _group_id = result.group_state.group_id;
-        add_members_to_group(storage, &group_id_hex, member_list).await?;
+        add_members_to_group(storage, &nostr_group_id_hex, member_list).await?;
     }
     
     Ok(())
@@ -53,18 +56,26 @@ pub async fn list_groups_verbose(storage: &CliStorage) -> Result<(), CliError> {
     
     println!("Groups ({}):", groups.len());
     for group_state in groups {
-        let group_id_hex = nostr::util::hex::encode(&group_state.group_id);
-        println!("\n  Group ID: {}", group_id_hex);
-        
-        // Get group metadata
+        // Get group metadata to display Nostr group ID (32 bytes)
         match storage.mls_service.get_group_metadata(&group_state.group_id).await {
             Ok(metadata) => {
+                let nostr_group_id_hex = nostr::util::hex::encode(&metadata.nostr_group_id);
+                println!("\n  Group ID: {}", nostr_group_id_hex);
                 println!("    Name: {}", metadata.name());
                 println!("    Description: {}", metadata.description());
-                println!("    Admins: {:?}", metadata.admins.iter().map(|pk| pk.to_hex()).collect::<Vec<_>>());
+                use nostr::ToBech32;
+                let admin_npubs: Vec<String> = metadata.admins.iter()
+                    .map(|pk| pk.to_bech32().unwrap_or_else(|_| pk.to_hex()))
+                    .collect();
+                println!("    Admins: {:?}", admin_npubs);
                 println!("    Relays: {:?}", metadata.relays.iter().map(|url| url.to_string()).collect::<Vec<_>>());
             }
-            Err(e) => println!("    Error getting metadata: {}", e),
+            Err(e) => {
+                // Fall back to showing MLS group ID if metadata fails
+                let mls_group_id_hex = nostr::util::hex::encode(&group_state.group_id);
+                println!("\n  Group ID (MLS): {}", mls_group_id_hex);
+                println!("    Error getting metadata: {}", e);
+            }
         }
         
         // Get group members
@@ -72,7 +83,10 @@ pub async fn list_groups_verbose(storage: &CliStorage) -> Result<(), CliError> {
             Ok(members) => {
                 println!("    Members ({}):", members.len());
                 for (pubkey, leaf_index) in members {
-                    println!("      {} (leaf: {})", pubkey.to_hex(), leaf_index.u32());
+                    use nostr::ToBech32;
+                    let npub = pubkey.to_bech32()
+                        .unwrap_or_else(|_| pubkey.to_hex());
+                    println!("      {} (leaf: {})", npub, leaf_index.u32());
                 }
             }
             Err(e) => println!("    Error getting members: {}", e),
@@ -85,16 +99,31 @@ pub async fn list_groups_verbose(storage: &CliStorage) -> Result<(), CliError> {
 pub async fn get_group_members(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
+    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let mls_group_id = if group_id_bytes.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id_bytes).await? {
+            Some(group_state) => group_state.group_id,
+            None => return Err(CliError::General("Group not found by Nostr ID".to_string())),
+        }
+    } else {
+        // This is an MLS group ID
+        group_id_bytes.clone()
+    };
+    
     println!("Members for group {}:", group_id);
     
-    match storage.mls_service.get_group_members(&group_id_bytes).await {
+    match storage.mls_service.get_group_members(&mls_group_id).await {
         Ok(members) => {
             if members.is_empty() {
                 println!("  No members found");
             } else {
                 println!("  {} members:", members.len());
                 for (pubkey, leaf_index) in members {
-                    println!("    {} (leaf: {})", pubkey.to_hex(), leaf_index.u32());
+                    use nostr::ToBech32;
+                    let npub = pubkey.to_bech32()
+                        .unwrap_or_else(|_| pubkey.to_hex());
+                    println!("    {} (leaf: {})", npub, leaf_index.u32());
                 }
             }
         }
@@ -124,10 +153,22 @@ pub async fn leave_group(_storage: &CliStorage, group_id: &str) -> Result<(), Cl
 pub async fn delete_group(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
+    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let mls_group_id = if group_id_bytes.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id_bytes).await? {
+            Some(group_state) => group_state.group_id,
+            None => return Err(CliError::General("Group not found by Nostr ID".to_string())),
+        }
+    } else {
+        // This is an MLS group ID
+        group_id_bytes.clone()
+    };
+    
     println!("Deleting group: {}", group_id);
     
     // Check if user is admin
-    match storage.mls_service.get_group_metadata(&group_id_bytes).await {
+    match storage.mls_service.get_group_metadata(&mls_group_id).await {
         Ok(metadata) => {
             let my_pubkey = storage.keys.public_key();
             if !metadata.admins.contains(&my_pubkey) {
@@ -154,16 +195,9 @@ pub async fn add_members_to_group(
 ) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
-    // Parse member list (comma-separated public keys)
-    let member_pubkeys: Result<Vec<PublicKey>, _> = members
-        .split(',')
-        .map(|pk| pk.trim())
-        .filter(|pk| !pk.is_empty())
-        .map(|pk| PublicKey::from_hex(pk))
-        .collect();
-    
-    let member_pubkeys = member_pubkeys
-        .map_err(|_| CliError::General("Invalid public key format in member list".to_string()))?;
+    // Parse member list (comma-separated public keys, supports hex and npub)
+    let member_pubkeys = parse_pubkey_list(members)
+        .map_err(|e| CliError::General(format!("Invalid public key format in member list: {}", e)))?;
     
     if member_pubkeys.is_empty() {
         return Err(CliError::General("No valid members specified".to_string()));
@@ -171,7 +205,10 @@ pub async fn add_members_to_group(
     
     println!("Adding {} members to group {}:", member_pubkeys.len(), group_id);
     for pk in &member_pubkeys {
-        println!("  {}", pk.to_hex());
+        use nostr::ToBech32;
+        let npub = pk.to_bech32()
+            .unwrap_or_else(|_| pk.to_hex());
+        println!("  {}", npub);
     }
     
     // Ensure we have an active connection to fetch key packages
@@ -179,9 +216,13 @@ pub async fn add_members_to_group(
     
     // Fetch key packages for each member from relays
     let mut members_with_key_packages = Vec::new();
+    let mut key_package_event_ids = std::collections::HashMap::new();
     
     for pubkey in &member_pubkeys {
-        println!("Fetching key package for {}...", pubkey.to_hex());
+        use nostr::ToBech32;
+        let npub = pubkey.to_bech32()
+            .unwrap_or_else(|_| pubkey.to_hex());
+        println!("Fetching key package for {}...", npub);
         
         // Create filter for key package events (Kind 443)
         // CRITICAL FIX: Fetch multiple key packages and select the newest one
@@ -191,7 +232,7 @@ pub async fn add_members_to_group(
             .author(*pubkey)
             .limit(20); // Get up to 20 most recent key packages
         
-        println!("  Using filter: Kind 443, Author: {}, Limit: 20", pubkey.to_hex());
+        println!("  Using filter: Kind 443, Author: {}, Limit: 20", npub);
         
         // Fetch events with timeout
         let timeout = std::time::Duration::from_secs(10);
@@ -211,22 +252,23 @@ pub async fn add_members_to_group(
                     match nostr::util::hex::decode(&newest_event.content) {
                         Ok(key_package_bytes) => {
                             println!("  ✓ Found key package for {} (created: {})", 
-                                pubkey.to_hex(), newest_event.created_at);
+                                npub, newest_event.created_at);
                             members_with_key_packages.push((*pubkey, key_package_bytes));
+                            key_package_event_ids.insert(*pubkey, newest_event.id);
                         }
                         Err(e) => {
-                            println!("  ✗ Invalid key package format for {}: {}", pubkey.to_hex(), e);
-                            return Err(CliError::General(format!("Invalid key package for {}", pubkey.to_hex())));
+                            println!("  ✗ Invalid key package format for {}: {}", npub, e);
+                            return Err(CliError::General(format!("Invalid key package for {}", npub)));
                         }
                     }
                 } else {
-                    println!("  ✗ No key package found for {}", pubkey.to_hex());
-                    return Err(CliError::General(format!("No key package found for {}. User may need to publish key packages first.", pubkey.to_hex())));
+                    println!("  ✗ No key package found for {}", npub);
+                    return Err(CliError::General(format!("No key package found for {}. User may need to publish key packages first.", npub)));
                 }
             }
             Err(e) => {
-                println!("  ✗ Failed to fetch key package for {}: {}", pubkey.to_hex(), e);
-                return Err(CliError::General(format!("Failed to fetch key package for {}: {}", pubkey.to_hex(), e)));
+                println!("  ✗ Failed to fetch key package for {}: {}", npub, e);
+                return Err(CliError::General(format!("Failed to fetch key package for {}: {}", npub, e)));
             }
         }
     }
@@ -237,9 +279,22 @@ pub async fn add_members_to_group(
     
     println!("\nAdding {} members to MLS group...", members_with_key_packages.len());
     
-    // Load group state first (required for add_members)
-    let group_state = storage.mls_service.load_group(&group_id_bytes).await?
-        .ok_or_else(|| CliError::General("Group not found".to_string()))?;
+    // Load group state - handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let group_state = if group_id_bytes.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id_bytes).await? {
+            Some(state) => {
+                state
+            }
+            None => {
+                return Err(CliError::General("Group not found by Nostr ID".to_string()));
+            }
+        }
+    } else {
+        // This is an MLS group ID
+        storage.mls_service.load_group(&group_id_bytes).await?
+            .ok_or_else(|| CliError::General("Group not found by MLS ID".to_string()))?
+    };
     
     // Add members to the MLS group using dialog_lib
     match storage.mls_service.add_members(&group_state, members_with_key_packages).await {
@@ -252,13 +307,20 @@ pub async fn add_members_to_group(
             if !welcome_messages.is_empty() {
                 println!("\nSending welcome messages...");
                 for (recipient_pubkey, welcome_data) in &welcome_messages {
-                    println!("  Sending welcome to {}...", recipient_pubkey.to_hex());
+                    use nostr::ToBech32;
+                    let recipient_npub = recipient_pubkey.to_bech32()
+                        .unwrap_or_else(|_| recipient_pubkey.to_hex());
+                    println!("  Sending welcome to {}...", recipient_npub);
                     
-                    // Create gift-wrapped welcome message (NIP-59)
-                    match create_welcome_message(&storage.keys, &recipient_pubkey, welcome_data, group_id).await {
-                        Ok(gift_wrap_event) => {
+                    // Get the key package event ID for this recipient
+                    match key_package_event_ids.get(recipient_pubkey) {
+                        Some(key_package_event_id) => {
+                            // Create both gift-wrapped and non-gift-wrapped welcome messages
+                            match create_welcome_messages(&storage.keys, &recipient_pubkey, welcome_data, group_id, key_package_event_id).await {
+                        Ok((gift_wrap_event, non_wrapped_event)) => {
                             println!("    DEBUG: Created gift wrap event: {}", gift_wrap_event.id);
                             println!("    DEBUG: Gift wrap pubkey: {}", gift_wrap_event.pubkey);
+                            println!("    DEBUG: Created non-wrapped event: {}", non_wrapped_event.id);
                             
                             // Check relay status before sending from CLI
                             let relays = storage.dialog_lib()?.client().relays().await;
@@ -267,18 +329,35 @@ pub async fn add_members_to_group(
                                 println!("    DEBUG: CLI relay {} status: {:?}", url, info.status());
                             }
                             
+                            // Send the gift-wrapped version first
                             match storage.dialog_lib()?.client().send_event(&gift_wrap_event).await {
                                 Ok(output) => {
-                                    println!("    ✓ Welcome message sent: {}", output.id());
+                                    println!("    ✓ Gift-wrapped welcome message sent: {}", output.id());
                                     println!("    DEBUG: CLI send success details: {:?}", output);
                                 },
                                 Err(e) => {
-                                    println!("    ✗ Failed to send welcome message: {}", e);
+                                    println!("    ✗ Failed to send gift-wrapped welcome message: {}", e);
                                     println!("    DEBUG: CLI send failed with error: {}", e);
                                 },
                             }
+                            
+                            // Also send the non-gift-wrapped version for compatibility
+                            println!("    Sending non-gift-wrapped welcome for compatibility...");
+                            match storage.dialog_lib()?.client().send_event(&non_wrapped_event).await {
+                                Ok(output) => {
+                                    println!("    ✓ Non-gift-wrapped welcome message sent: {}", output.id());
+                                },
+                                Err(e) => {
+                                    println!("    ✗ Failed to send non-gift-wrapped welcome message: {}", e);
+                                },
+                            }
                         }
-                        Err(e) => println!("    ✗ Failed to create welcome message: {}", e),
+                        Err(e) => println!("    ✗ Failed to create welcome messages: {}", e),
+                            }
+                        }
+                        None => {
+                            println!("    ✗ Key package event ID not found for recipient");
+                        }
                     }
                 }
             }
@@ -293,13 +372,14 @@ pub async fn add_members_to_group(
     Ok(())
 }
 
-// Helper function to create gift-wrapped welcome messages
-async fn create_welcome_message(
+// Helper function to create both gift-wrapped and non-gift-wrapped welcome messages
+async fn create_welcome_messages(
     sender_keys: &nostr::Keys,
     recipient_pubkey: &PublicKey,
     welcome_data: &[u8],
     group_id: &str,
-) -> Result<nostr::Event, Box<dyn std::error::Error>> {
+    key_package_event_id: &EventId,
+) -> Result<(nostr::Event, nostr::Event), Box<dyn std::error::Error>> {
     use nostr::{EventBuilder, Tag, TagKind, UnsignedEvent, SingleLetterTag};
     
     // Create the rumor (unsigned event) containing the welcome data  
@@ -310,14 +390,21 @@ async fn create_welcome_message(
         vec![
             Tag::custom(TagKind::SingleLetter(SingleLetterTag::lowercase(nostr::Alphabet::H)), vec![group_id.to_string()]),
             Tag::custom(TagKind::Custom("type".into()), vec!["welcome".to_string()]),
+            // Add the e tag pointing to the key package event ID (required by Whitenoise)
+            Tag::event(*key_package_event_id),
+            // Add p tag for the recipient
+            Tag::public_key(*recipient_pubkey),
         ],
         nostr::util::hex::encode(welcome_data)
     );
     
+    // Create non-gift-wrapped version by signing the rumor directly
+    let non_wrapped = sender_keys.sign_event(rumor.clone()).await?;
+    
     // Gift wrap the rumor for the recipient
     let gift_wrapped = EventBuilder::gift_wrap(sender_keys, recipient_pubkey, rumor, None).await?;
     
-    Ok(gift_wrapped)
+    Ok((gift_wrapped, non_wrapped))
 }
 
 pub async fn remove_member_from_group(
@@ -327,10 +414,13 @@ pub async fn remove_member_from_group(
 ) -> Result<(), CliError> {
     let _group_id_bytes = nostr::util::hex::decode(group_id)?;
     
-    let member_pubkey = PublicKey::from_hex(member)
-        .map_err(|_| CliError::General("Invalid public key format".to_string()))?;
+    let member_pubkey = parse_pubkey(member)
+        .map_err(|e| CliError::General(format!("Invalid public key format: {}", e)))?;
     
-    println!("Removing member {} from group {}", member_pubkey.to_hex(), group_id);
+    use nostr::ToBech32;
+    let member_npub = member_pubkey.to_bech32()
+        .unwrap_or_else(|_| member_pubkey.to_hex());
+    println!("Removing member {} from group {}", member_npub, group_id);
     
     // TODO: Implement remove member functionality
     // This would involve:
@@ -359,12 +449,22 @@ pub async fn list_pending_invites(storage: &mut CliStorage) -> Result<(), CliErr
             } else {
                 println!("Pending invites ({}):", result.total_count);
                 for invite in result.invites {
-                    let group_id_hex = nostr::util::hex::encode(&invite.group_id);
-                    println!("\n  Group ID: {}", group_id_hex);
+                    // Try to get the Nostr group ID from metadata if possible
+                    let group_id_display = match storage.mls_service.get_group_metadata(&invite.group_id).await {
+                        Ok(metadata) => nostr::util::hex::encode(&metadata.nostr_group_id),
+                        Err(_) => {
+                            // Fall back to MLS group ID if we can't get metadata yet
+                            nostr::util::hex::encode(&invite.group_id)
+                        }
+                    };
+                    println!("\n  Group ID: {}", group_id_display);
                     println!("    Group Name: {}", invite.group_name);
                     
                     if let Some(inviter) = invite.inviter {
-                        println!("    Inviter: {}", inviter.to_hex());
+                        use nostr::ToBech32;
+                        let inviter_npub = inviter.to_bech32()
+                            .unwrap_or_else(|_| inviter.to_hex());
+                        println!("    Inviter: {}", inviter_npub);
                     }
                     
                     println!("    Member Count: {}", invite.member_count);
@@ -425,7 +525,10 @@ pub async fn accept_invite(storage: &mut CliStorage, group_id: &str) -> Result<(
             if let Ok(members) = storage.mls_service.get_group_members(&group_id_bytes).await {
                 println!("  Group members: {}", members.len());
                 for (pubkey, leaf_index) in members.iter().take(5) { // Show first 5 members
-                    println!("    {} (leaf: {})", pubkey.to_hex(), leaf_index.u32());
+                    use nostr::ToBech32;
+                    let npub = pubkey.to_bech32()
+                        .unwrap_or_else(|_| pubkey.to_hex());
+                    println!("    {} (leaf: {})", npub, leaf_index.u32());
                 }
                 if members.len() > 5 {
                     println!("    ... and {} more", members.len() - 5);
@@ -506,12 +609,31 @@ pub async fn accept_all_invites(storage: &mut CliStorage) -> Result<(), CliError
 
 pub async fn get_group_info(storage: &CliStorage, group_id: &str) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
-    let group_metadata = storage.mls_service.get_group_metadata(&group_id_bytes).await?;
     
-    println!("Group ID: {}", group_id);
+    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let mls_group_id = if group_id_bytes.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id_bytes).await? {
+            Some(group_state) => group_state.group_id,
+            None => return Err(CliError::General("Group not found by Nostr ID".to_string())),
+        }
+    } else {
+        // This is an MLS group ID
+        group_id_bytes.clone()
+    };
+    
+    let group_metadata = storage.mls_service.get_group_metadata(&mls_group_id).await?;
+    
+    // Display the Nostr group ID (32 bytes) from the metadata
+    let nostr_group_id = nostr::util::hex::encode(&group_metadata.nostr_group_id);
+    println!("Group ID: {}", nostr_group_id);
     println!("Name: {}", group_metadata.name());
     println!("Description: {}", group_metadata.description());
-    println!("Admins: {:?}", group_metadata.admins);
+    use nostr::ToBech32;
+    let admin_npubs: Vec<String> = group_metadata.admins.iter()
+        .map(|pk| pk.to_bech32().unwrap_or_else(|_| pk.to_hex()))
+        .collect();
+    println!("Admins: {:?}", admin_npubs);
     println!("Relays: {:?}", group_metadata.relays);
     
     Ok(())

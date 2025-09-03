@@ -186,7 +186,8 @@ where
             .map_err(|e| Error::GenericStorageError(format!("Failed to merge commit: {:?}", e)))?;
 
         // Export the updated state with the same signature keypair
-        let new_state = self.export_group_state_with_keypair(&group, &signer)?;
+        // IMPORTANT: Pass the previous state to preserve exporter secrets from earlier epochs
+        let new_state = self.export_group_state_with_keypair_and_previous(&group, &signer, Some(group_state))?;
 
         // Serialize the commit message
         let commit_message = commit.tls_serialize_detached()?;
@@ -448,7 +449,8 @@ where
             .map_err(|e| Error::GenericStorageError(format!("Failed to merge commit: {:?}", e)))?;
 
         // Export the updated state
-        let new_state = self.export_group_state(&group)?;
+        // IMPORTANT: Pass the previous state to preserve exporter secrets from earlier epochs
+        let new_state = self.export_group_state_with_previous(&group, Some(group_state))?;
 
         // Serialize the commit message
         let commit_message = commit.tls_serialize_detached()?;
@@ -495,7 +497,7 @@ where
         let welcome_messages = vec![];
 
         Ok(UpdateGroupResult {
-            new_state: self.export_group_state(&group)?,
+            new_state: self.export_group_state_with_previous(&group, Some(group_state))?,
             welcome_messages,
             commit_message: dummy_commit,
         })
@@ -555,14 +557,16 @@ where
         
         // Get current epoch for tracking
         let epoch = group.epoch().as_u64();
+        println!("DEBUG: Encrypting message at epoch: {}", epoch);
         
-        // Export secret for NIP-44 encryption (following vendor pattern)
+        // Export secret for NIP-44 encryption (following NIP-EE spec)
         let exporter_secret = group.export_secret(
             self.provider.crypto(),
-            "Dialog MLS",  // Use our own label
-            &[],
+            "nostr",  // NIP-EE spec requires "nostr" label
+            b"nostr", // Use same context as vendor/nostr/mls for interoperability
             32,
         )?;
+        println!("DEBUG: Exported secret for epoch {} for NIP-44 encryption", epoch);
         
         // Serialize the MLS message
         let mls_ciphertext = mls_message.tls_serialize_detached()?;
@@ -596,8 +600,23 @@ where
             .map_err(|e| Error::GenericStorageError(format!("Failed to load group: {:?}", e)))?
             .ok_or_else(|| Error::GenericStorageError(format!("Group not found in storage: {}", nostr::util::hex::encode(group_id))))?;
         
+        // Capture previous state before processing commit (to preserve epoch secrets)
+        let previous_state = self.export_group_state(&group).ok();
+        
+        println!("DEBUG: decrypt_message: Current group epoch before processing: {}", group.epoch().as_u64());
+        
         // Parse the MLS message following vendor pattern
         let message_in = MlsMessageIn::tls_deserialize(&mut &ciphertext[..])?;
+        
+        // Debug the message epoch
+        if let Some(msg_epoch) = message_in.epoch_debug() {
+            println!("DEBUG: Received message for epoch: {}", msg_epoch);
+            if msg_epoch != group.epoch().as_u64() {
+                println!("DEBUG: WARNING: Message epoch {} != current group epoch {}", msg_epoch, group.epoch().as_u64());
+            }
+        } else {
+            println!("DEBUG: Received non-protocol message (welcome/groupinfo/keypackage)");
+        }
         
         // Convert to protocol message based on message type
         let protocol_message = match message_in.extract() {
@@ -663,7 +682,7 @@ where
             ProcessedMessageContent::StagedCommitMessage(_) => {
                 // Staged commits - these change group state
                 let epoch = group.epoch().as_u64();
-                let updated_state = Some(self.export_group_state(&group)?);
+                let updated_state = Some(self.export_group_state_with_previous(&group, previous_state.as_ref())?);
                 
                 // Return empty plaintext but indicate state change
                 Ok(super::DecryptionResult {

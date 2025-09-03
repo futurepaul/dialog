@@ -1,8 +1,10 @@
 mod storage;
 pub mod commands;
 pub mod relay_utils;
+pub mod utils;
 
 pub use storage::CliStorage;
+pub use utils::{parse_pubkey, parse_pubkey_list};
 
 use thiserror::Error;
 

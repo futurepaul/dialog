@@ -28,6 +28,9 @@ mod relay_utils;
 mod commands;
 use commands::{database, connection, identity, contact, group, message};
 
+mod utils;
+pub use utils::{parse_pubkey, parse_pubkey_list};
+
 #[derive(Error, Debug)]
 enum CliError {
     #[error("Storage error: {0}")]
@@ -915,7 +918,16 @@ async fn main() -> Result<(), CliError> {
                 println!("No groups found");
             } else {
                 for group_state in groups {
-                    println!("{}", hex::encode(&group_state.group_id));
+                    // Get the Nostr group ID (32 bytes) instead of MLS group ID (16 bytes)
+                    match storage.mls_service.get_group_metadata(&group_state.group_id).await {
+                        Ok(metadata) => {
+                            println!("{}", hex::encode(&metadata.nostr_group_id));
+                        }
+                        Err(_) => {
+                            // Fall back to MLS group ID if metadata fails
+                            println!("{}", hex::encode(&group_state.group_id));
+                        }
+                    }
                 }
             }
         }

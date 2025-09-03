@@ -131,6 +131,16 @@ where
 
     /// Export group state from an MlsGroup with signature keypair
     pub fn export_group_state_with_keypair(&self, group: &MlsGroup, signature_keypair: &SignatureKeyPair) -> Result<MlsGroupState> {
+        self.export_group_state_with_keypair_and_previous(group, signature_keypair, None)
+    }
+    
+    /// Export group state with optional previous state to preserve epoch secrets
+    fn export_group_state_with_keypair_and_previous(
+        &self, 
+        group: &MlsGroup, 
+        signature_keypair: &SignatureKeyPair,
+        previous_state: Option<&MlsGroupState>
+    ) -> Result<MlsGroupState> {
         let group_id = group.group_id().to_vec();
         let epoch = group.epoch().as_u64();
         
@@ -140,9 +150,16 @@ where
         // TODO: This is a simplified approach - in production we'd need proper serialization
         let serialized_group = self.serialize_group_for_storage(group)?;
         
-        // Export current epoch secret for later use
+        // Preserve previous epochs' exporter secrets and add current epoch
         let mut exporter_secrets = BTreeMap::new();
-        if let Ok(secret) = group.export_secret(self.provider.crypto(), "Dialog MLS", &[], 32) {
+        
+        // If we have previous state, preserve its exporter secrets
+        if let Some(prev_state) = previous_state {
+            exporter_secrets.extend(prev_state.exporter_secrets.clone());
+        }
+        
+        // Export and add current epoch secret
+        if let Ok(secret) = group.export_secret(self.provider.crypto(), "nostr", b"nostr", 32) {
             exporter_secrets.insert(epoch, secret);
         }
 
@@ -158,6 +175,11 @@ where
 
     /// Export group state from an MlsGroup (legacy method, loads keypair from storage)  
     pub fn export_group_state(&self, group: &MlsGroup) -> Result<MlsGroupState> {
+        self.export_group_state_with_previous(group, None)
+    }
+    
+    /// Export group state with optional previous state to preserve epoch secrets  
+    fn export_group_state_with_previous(&self, group: &MlsGroup, previous_state: Option<&MlsGroupState>) -> Result<MlsGroupState> {
         let group_id = group.group_id().to_vec();
         let epoch = group.epoch().as_u64();
         
@@ -167,9 +189,16 @@ where
         // TODO: This is a simplified approach - in production we'd need proper serialization
         let serialized_group = self.serialize_group_for_storage(group)?;
         
-        // Export current epoch secret for later use
+        // Preserve previous epochs' exporter secrets and add current epoch
         let mut exporter_secrets = BTreeMap::new();
-        if let Ok(secret) = group.export_secret(self.provider.crypto(), "Dialog MLS", &[], 32) {
+        
+        // If we have previous state, preserve its exporter secrets
+        if let Some(prev_state) = previous_state {
+            exporter_secrets.extend(prev_state.exporter_secrets.clone());
+        }
+        
+        // Export and add current epoch secret
+        if let Ok(secret) = group.export_secret(self.provider.crypto(), "nostr", b"nostr", 32) {
             exporter_secrets.insert(epoch, secret);
         }
 
@@ -283,15 +312,9 @@ where
                     // Try to parse as string (could be bech32 or hex)
                     let identity_str = std::str::from_utf8(identity_bytes)?;
                     
-                    // Try bech32 first (npub format)
-                    if identity_str.starts_with("npub") {
-                        use nostr::FromBech32;
-                        PublicKey::from_bech32(identity_str)
-                            .map_err(|e| Error::UnsupportedMessage(format!("Invalid bech32 public key: {}", e)))
-                    } else {
-                        // Try hex format
-                        PublicKey::from_hex(identity_str).map_err(Error::from)
-                    }
+                    // Use PublicKey::parse which handles both hex and npub formats
+                    PublicKey::parse(identity_str)
+                        .map_err(|e| Error::UnsupportedMessage(format!("Invalid public key: {}", e)))
                 }
             }
             _ => {

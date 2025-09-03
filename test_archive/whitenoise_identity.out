@@ -1,0 +1,4 @@
+error: no bin target named `whitenoise_runner` in default-run packages
+help: available bin targets:
+    dialog_cli
+    dialog_tui

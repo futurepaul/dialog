@@ -9,8 +9,20 @@ pub async fn send_message(
 ) -> Result<EventId, CliError> {
     let group_id = nostr::util::hex::decode(group_id_hex)?;
     
+    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let mls_group_id = if group_id.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id).await? {
+            Some(group_state) => group_state.group_id,
+            None => return Err(CliError::General("Group not found by Nostr ID".to_string())),
+        }
+    } else {
+        // This is an MLS group ID
+        group_id.clone()
+    };
+    
     // Use DialogLib to send the message, which will handle relay publishing
-    storage.dialog_lib()?.send_message(&group_id, message).await?;
+    storage.dialog_lib()?.send_message(&mls_group_id, message).await?;
     
     // For now, we don't return the event ID since DialogLib doesn't return it
     // This is a temporary workaround - ideally DialogLib should return the event ID
@@ -28,12 +40,24 @@ pub async fn fetch_messages(
 ) -> Result<(), CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
+    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let mls_group_id = if group_id_bytes.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id_bytes).await? {
+            Some(group_state) => group_state.group_id,
+            None => return Err(CliError::General("Group not found by Nostr ID".to_string())),
+        }
+    } else {
+        // This is an MLS group ID
+        group_id_bytes.clone()
+    };
+    
     println!("Fetching messages for group: {}", group_id);
     
     // Use the persistent DialogLib instance from storage
     // This ensures we use the same MLS instance that created the key packages
     
-    match storage.dialog_lib()?.fetch_messages(&group_id_bytes).await {
+    match storage.dialog_lib()?.fetch_messages(&mls_group_id).await {
         Ok(result) => {
             if result.messages.is_empty() {
                 println!("No messages found in this group");
@@ -55,7 +79,10 @@ pub async fn fetch_messages(
                 
                 for (i, message) in messages.iter().enumerate() {
                     println!("\n--- Message {} ---", i + 1);
-                    println!("From: {}", message.sender.to_hex());
+                    use nostr::ToBech32;
+                    let sender_npub = message.sender.to_bech32()
+                        .unwrap_or_else(|_| message.sender.to_hex());
+                    println!("From: {}", sender_npub);
                     println!("Content: {}", message.content);
                     
                     // Format timestamp
@@ -92,10 +119,22 @@ pub async fn fetch_messages_with_result(
 ) -> Result<Vec<Message>, CliError> {
     let group_id_bytes = nostr::util::hex::decode(group_id)?;
     
+    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+    let mls_group_id = if group_id_bytes.len() == 32 {
+        // This is a Nostr group ID, need to find the corresponding MLS group
+        match storage.mls_service.load_group_by_nostr_id(&group_id_bytes).await? {
+            Some(group_state) => group_state.group_id,
+            None => return Err(CliError::General("Group not found by Nostr ID".to_string())),
+        }
+    } else {
+        // This is an MLS group ID
+        group_id_bytes.clone()
+    };
+    
     // Use the persistent DialogLib instance from storage
     // This ensures we use the same MLS instance that created the key packages
     
-    match storage.dialog_lib()?.fetch_messages(&group_id_bytes).await {
+    match storage.dialog_lib()?.fetch_messages(&mls_group_id).await {
         Ok(result) => {
             let mut messages = result.messages;
             
@@ -158,7 +197,10 @@ pub async fn watch_group(
                             let new_messages = &result.messages[last_message_count..];
                             
                             for message in new_messages {
-                                println!("\n🔔 New message from {}", message.sender.to_hex());
+                                use nostr::ToBech32;
+                                let sender_npub = message.sender.to_bech32()
+                                    .unwrap_or_else(|_| message.sender.to_hex());
+                                println!("\n🔔 New message from {}", sender_npub);
                                 println!("   {}", message.content);
                                 
                                 // Format timestamp
@@ -245,7 +287,10 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
                                     .unwrap_or_else(|_| group_id_hex.clone());
                                 
                                 for message in new_messages {
-                                    println!("\n🔔 [{group_name}] New message from {}", message.sender.to_hex());
+                                    use nostr::ToBech32;
+                                    let sender_npub = message.sender.to_bech32()
+                                        .unwrap_or_else(|_| message.sender.to_hex());
+                                    println!("\n🔔 [{group_name}] New message from {}", sender_npub);
                                     println!("   {}", message.content);
                                     
                                     // Format timestamp

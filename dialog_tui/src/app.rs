@@ -1282,7 +1282,7 @@ impl App {
                     if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id).cloned() {
                         self.add_message_with_type("═══ Group Information ═══", MessageType::Info);
                         self.add_message(&format!("Name: {}", conv.name));
-                        self.add_message(&format!("Group ID: {}", &conv.id[0..16]));
+                        self.add_message(&format!("Group ID: {}", conv.id)); // Show full Nostr group ID
                         self.add_message(&format!("Type: Group Chat")); // All conversations are group chats in MLS
                         self.add_message(&format!("Participants: {} members", conv.participants.len()));
                         

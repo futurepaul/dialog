@@ -2,7 +2,7 @@
 members = [
     "dialog_cli", "dialog_lib", "dialog_tui", "integration",
 ]
-exclude = ["openmls-fork", "test_sqlite_demo"]
+exclude = ["openmls-fork", "test_sqlite_demo", "vendor/whitenoise"]
 resolver = "2"
 
 [workspace.package]

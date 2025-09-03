@@ -1,4 +1,5 @@
 use crate::{CliError, CliStorage};
+use crate::utils::parse_pubkey;
 use nostr::Keys;
 use std::fs;
 use nostr::{Event, Filter};
@@ -29,35 +30,51 @@ async fn subscribe_and_get_one(
 }
 
 pub fn generate_keys(output: Option<&str>) -> Result<(), CliError> {
+    use nostr::ToBech32;
     let keys = Keys::generate();
+    
+    let nsec = keys.secret_key().to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to nsec: {}", e)))?;
+    let npub = keys.public_key().to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
     
     let output_content = format!("{{
     \"secret_key\": \"{}\",
-    \"public_key\": \"{}\"
-}}", keys.secret_key().display_secret(), keys.public_key().to_hex());
+    \"public_key\": \"{}\",
+    \"nsec\": \"{}\",
+    \"npub\": \"{}\"
+}}", keys.secret_key().display_secret(), keys.public_key().to_hex(), nsec, npub);
     
     if let Some(output_path) = output {
         fs::write(output_path, output_content)?;
         println!("Keys generated and saved to: {}", output_path);
     } else {
         println!("Generated keys:");
-        println!("Secret key: {}", keys.secret_key().display_secret());
-        println!("Public key: {}", keys.public_key().to_hex());
+        println!("Secret key (nsec): {}", nsec);
+        println!("Public key (npub): {}", npub);
+        println!("Secret key (hex): {}", keys.secret_key().display_secret());
+        println!("Public key (hex): {}", keys.public_key().to_hex());
     }
     
     Ok(())
 }
 
 pub fn get_pubkey(storage: &CliStorage) -> Result<(), CliError> {
-    println!("{}", storage.keys.public_key().to_hex());
+    use nostr::ToBech32;
+    let npub = storage.keys.public_key().to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
+    println!("{}", npub);
     Ok(())
 }
 
 pub async fn publish_keypackages(storage: &CliStorage, count: Option<u32>) -> Result<(), CliError> {
     let count = count.unwrap_or(10);
     
+    use nostr::ToBech32;
     println!("Publishing {} key packages to relay", count);
-    println!("Publishing as: {}", storage.keys.public_key().to_hex());
+    let npub = storage.keys.public_key().to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
+    println!("Publishing as: {}", npub);
     
     // Use DialogLib's publish_key_packages method which handles everything
     let event_ids = storage.dialog_lib()?.publish_key_packages(count).await
@@ -72,17 +89,20 @@ pub async fn publish_keypackages(storage: &CliStorage, count: Option<u32>) -> Re
 }
 
 pub async fn list_keypackages(storage: &CliStorage, mine: bool, pubkey: Option<&str>) -> Result<(), CliError> {
-    use nostr::{PublicKey, Kind};
+    use nostr::Kind;
     
     // Determine which pubkey to query for
     let target_pubkey = if mine || pubkey.is_none() {
         storage.keys.public_key()
     } else {
-        PublicKey::from_hex(pubkey.unwrap())
+        parse_pubkey(pubkey.unwrap())
             .map_err(|e| CliError::General(format!("Invalid public key: {}", e)))?
     };
     
-    println!("Listing key packages for: {}", target_pubkey.to_hex());
+    use nostr::ToBech32;
+    let target_npub = target_pubkey.to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
+    println!("Listing key packages for: {}", target_npub);
     
     // Query the relay for key packages (Kind 443)
     let filter = Filter::new()
@@ -96,7 +116,7 @@ pub async fn list_keypackages(storage: &CliStorage, mine: bool, pubkey: Option<&
     let events = subscribe_and_wait(client, filter, Duration::from_secs(2)).await?;
     
     if events.is_empty() {
-        println!("No key packages found for {}", target_pubkey.to_hex());
+        println!("No key packages found for {}", target_npub);
     } else {
         println!("\nFound {} key packages:", events.len());
         for (i, event) in events.iter().enumerate() {
@@ -185,23 +205,29 @@ pub async fn publish_profile(
     storage.dialog_lib()?.publish_profile(&profile).await
         .map_err(|e| CliError::General(format!("Failed to publish profile: {}", e)))?;
     
+    use nostr::ToBech32;
+    let npub = storage.keys.public_key().to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
     println!("✓ Profile published successfully");
-    println!("  Public key: {}", storage.keys.public_key().to_hex());
+    println!("  Public key: {}", npub);
     
     Ok(())
 }
 
 pub async fn get_profile(storage: &CliStorage, pubkey: Option<&str>) -> Result<(), CliError> {
-    use nostr::{PublicKey, Kind};
+    use nostr::Kind;
     
     let target_pubkey = if let Some(pk) = pubkey {
-        PublicKey::from_hex(pk)
+        parse_pubkey(pk)
             .map_err(|e| CliError::General(format!("Invalid public key: {}", e)))?
     } else {
         storage.keys.public_key()
     };
     
-    println!("Fetching profile for: {}", target_pubkey.to_hex());
+    use nostr::ToBech32;
+    let target_npub = target_pubkey.to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
+    println!("Fetching profile for: {}", target_npub);
     
     // Subscribe to profile events from relay
     let filter = Filter::new()
@@ -219,7 +245,7 @@ pub async fn get_profile(storage: &CliStorage, pubkey: Option<&str>) -> Result<(
         let profile: Profile = serde_json::from_str(&event.content)
             .map_err(|e| CliError::General(format!("Failed to parse profile: {}", e)))?;
         println!("\n--- Profile ---");
-        println!("Public key: {}", target_pubkey.to_hex());
+        println!("Public key: {}", target_npub);
         if let Some(name) = &profile.display_name {
             println!("Name: {}", name);
         }
@@ -242,7 +268,7 @@ pub async fn get_profile(storage: &CliStorage, pubkey: Option<&str>) -> Result<(
             println!("Lightning: {}", lud16);
         }
     } else {
-        println!("No profile found for {}", target_pubkey.to_hex());
+        println!("No profile found for {}", target_npub);
     }
     
     Ok(())
@@ -313,8 +339,11 @@ pub async fn update_profile(
     storage.dialog_lib()?.publish_profile(&profile).await
         .map_err(|e| CliError::General(format!("Failed to publish updated profile: {}", e)))?;
     
+    use nostr::ToBech32;
+    let npub = storage.keys.public_key().to_bech32()
+        .map_err(|e| CliError::General(format!("Failed to convert to npub: {}", e)))?;
     println!("✓ Profile updated successfully");
-    println!("  Public key: {}", storage.keys.public_key().to_hex());
+    println!("  Public key: {}", npub);
     
     Ok(())
 }
