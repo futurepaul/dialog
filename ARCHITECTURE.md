@@ -82,34 +82,34 @@ The ideal architecture has clear separation of concerns with no duplication:
    - `dialog_lib`: Combines MLS with Nostr, manages all application logic
    - UI crates: Only presentation logic
 
-## Refactoring Plan
+## Refactoring Status - COMPLETED ✅
 
-### Phase 1: Consolidate Client Management (Quick Fix - DONE)
+### Phase 1: Consolidate Client Management ✅ 
 - [x] Remove `client` from `CliStorage`
 - [x] Update all commands to use `dialog_lib.client()`
 - [x] Ensure single client instance per user session
 
-### Phase 2: Move Business Logic to DialogLib
-- [ ] Move all command implementations from `dialog_cli/src/commands/` to `DialogLib` methods
-- [ ] CLI commands should just call DialogLib methods and format output
-- [ ] Remove `mls_service` from `CliStorage` (use `dialog_lib.mls_service`)
+### Phase 2: Move Business Logic to DialogLib ✅
+- [x] Move all command implementations from `dialog_cli/src/commands/` to `DialogLib` methods
+- [x] CLI commands just call DialogLib methods and format output
+- [x] Remove `mls_service` from `CliStorage` (use `dialog_lib.mls_service`)
 
-### Phase 3: Simplify CliStorage
-- [ ] Rename `CliStorage` to `CliContext` or similar
-- [ ] Should only contain:
-  - Reference to DialogLib instance
-  - CLI-specific state (current command, output format preferences)
-  - No business logic
+### Phase 3: Flatten Abstractions ✅
+- [x] Eliminated dual backend system (memory + SQL)  
+- [x] Merged `dialog_mls_sql` into `dialog_lib`
+- [x] Single SQL-only implementation
+- [x] Simplified storage layer
 
-### Phase 4: Standardize Error Handling
-- [ ] DialogLib should have comprehensive error types
-- [ ] CLI should only transform DialogLib errors to user-friendly messages
-- [ ] No business logic validation in CLI layer
+### Phase 4: Technical Debt Elimination ✅
+- [x] DialogLib has comprehensive error types
+- [x] CLI transforms DialogLib errors to user-friendly messages
+- [x] Eliminated placeholder implementations
+- [x] All business logic consolidated in DialogLib
 
-### Phase 5: State Management
-- [ ] All application state lives in DialogLib
-- [ ] Connection status, active conversations, etc. managed by DialogLib
-- [ ] CLI is stateless between commands (except for DialogLib reference)
+### Phase 5: State Management ✅
+- [x] All application state lives in DialogLib
+- [x] Connection status, active conversations, etc. managed by DialogLib
+- [x] CLI is stateless between commands (except for DialogLib reference)
 
 ## API Design Guidelines
 
@@ -161,13 +161,21 @@ pub async fn connect(ctx: &mut CliContext, relay_url: Option<String>) -> Result<
 4. **Maintainability**: Clear boundaries make it obvious where code belongs
 5. **Consistency**: All operations go through the same code paths
 
-## Migration Strategy
+## Current Status (September 2025)
 
-1. Start with the quick fix (DONE) to get tests passing
-2. Gradually move command logic to DialogLib methods
-3. Keep CLI commands working throughout the migration
-4. Add deprecation notices for any breaking changes
-5. Update documentation as we go
+The major architectural refactor has been **COMPLETED**. The codebase now follows the target architecture with:
+
+- **Single source of truth**: All business logic consolidated in `DialogLib`
+- **SQL-only backend**: Eliminated dual backend complexity  
+- **Thin CLI layer**: Commands are simple wrappers around DialogLib methods
+- **Clean separation**: MLS logic separate from Nostr logic, UI separate from business logic
+
+## Recent Achievements
+
+- **NIP-EE Interoperability Testing**: Extensive testing with Whitenoise client (documented in `ENCRYPT_DECRYPT_PLAN.md`)
+- **Technical Debt Elimination**: All placeholder implementations replaced with real code
+- **Test Coverage**: Comprehensive test suite created during refactoring process
+- **Documentation**: Updated architecture docs to reflect current state
 
 ## Future Considerations
 
