@@ -1157,7 +1157,7 @@ async fn main() -> Result<(), CliError> {
         Some(("import-db", sub_matches)) => {
             let input = sub_matches.get_one::<String>("input").unwrap();
             let keys = Keys::parse(&sk_hex)?;
-            let storage_path = storage::get_user_storage_path(&keys.public_key())?;
+            let storage_path = dialog_lib::get_user_storage_path(&keys.public_key())?;
             database::import_db(&storage_path, input).await?;
             println!("Note: Restart the CLI to use the imported database");
         }

@@ -3,6 +3,8 @@ use tui_textarea::TextArea;
 use tokio::sync::mpsc;
 use ratatui::widgets::ListState;
 use dialog_lib::{DialogLib, Contact, Conversation, ConnectionStatus, AppMode, AppResult, ToBech32, hex, UiUpdate, PendingInvite, PublicKey};
+use dialog_lib::mls_service::MlsService;
+use std::sync::Arc;
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
 use chrono::{DateTime, Local};
 use std::str::FromStr;
@@ -70,6 +72,7 @@ pub struct App {
     pub contacts: Vec<Contact>,
     pub conversations: Vec<Conversation>,
     pub dialog_lib: DialogLib,
+    pub mls_service: Arc<MlsService>,
     
     // Search functionality
     pub conversation_suggestions: Vec<ConversationSuggestion>,
@@ -95,6 +98,46 @@ pub struct App {
 }
 
 impl App {
+    /// Convert MLS group states to conversations using real metadata
+    async fn load_conversations_from_mls(mls_service: &Arc<MlsService>) -> Vec<Conversation> {
+        // Get real groups from MLS service
+        let group_states = match mls_service.list_groups().await {
+            Ok(groups) => groups,
+            Err(e) => {
+                eprintln!("Error loading groups: {}", e);
+                return Vec::new();
+            }
+        };
+        
+        let mut conversations = Vec::new();
+        for group_state in group_states {
+            // Get real metadata for each group
+            let (name, id) = match mls_service.get_group_metadata(&group_state.group_id).await {
+                Ok(metadata) => {
+                    // Use the Nostr group ID (32 bytes) as the conversation ID
+                    (metadata.name().to_string(), hex::encode(&metadata.nostr_group_id))
+                },
+                Err(_) => {
+                    // Fallback if metadata fetch fails
+                    let mls_id_hex = hex::encode(&group_state.group_id);
+                    (format!("Group {}", &mls_id_hex[..8]), mls_id_hex)
+                }
+            };
+            
+            let conversation = Conversation {
+                id,
+                name,
+                participants: vec![], // TODO: Get real participants using mls_service.get_group_members()
+                last_message: None,   // TODO: Get real last message
+                unread_count: 0,      // TODO: Implement unread tracking
+            };
+            
+            conversations.push(conversation);
+        }
+        
+        conversations
+    }
+
     pub async fn new_with_service(dialog_lib: DialogLib) -> Result<Self, Box<dyn std::error::Error>> {
         let mut text_area = TextArea::default();
         text_area.set_cursor_line_style(ratatui::style::Style::default());
@@ -106,11 +149,19 @@ impl App {
 
         // Get initial data from the real service
         let contacts = dialog_lib.get_contacts().await.unwrap_or_default();
-        let conversations = dialog_lib.get_conversations().await.unwrap_or_default();
+        
+        // Get direct access to MLS service for local operations
+        let mls_service = dialog_lib.mls_service().clone();
+
+        // Load real conversations from MLS service
+        let conversations = Self::load_conversations_from_mls(&mls_service).await;
         let connection_status = dialog_lib.get_connection_status().await.unwrap_or(ConnectionStatus::Disconnected);
         let pending_invites = dialog_lib.get_pending_invites_count().await.unwrap_or(0);
         let pending_invites_list = Vec::new(); // Will be populated when needed
         let active_conversation = dialog_lib.get_active_conversation().await.unwrap_or(None);
+
+        // Get direct access to MLS service for local operations
+        let mls_service = dialog_lib.mls_service().clone();
 
         // Don't auto-start subscription - let user connect manually
 
@@ -127,6 +178,7 @@ impl App {
             contacts,
             conversations,
             dialog_lib,
+            mls_service,
             
             // Initialize search fields
             conversation_suggestions: Vec::new(),
@@ -176,10 +228,8 @@ impl App {
             self.contact_count = self.contacts.len();
         }
 
-        // Refresh conversations
-        if let Ok(conversations) = self.dialog_lib.get_conversations().await {
-            self.conversations = conversations;
-        }
+        // Refresh conversations using real MLS data
+        self.conversations = Self::load_conversations_from_mls(&self.mls_service).await;
 
         // Refresh connection status
         if let Ok(status) = self.dialog_lib.get_connection_status().await {
@@ -1344,9 +1394,27 @@ impl App {
                 self.add_message(&format!("{} You: {}", format_timestamp(), message));
                 
                 // Send the message via the dialog library
-                if let Ok(bytes) = hex::decode(&conv.id) {
-                    let group_id = bytes;
-                    match self.dialog_lib.send_message(&group_id, message).await {
+                if let Ok(group_id_bytes) = hex::decode(&conv.id) {
+                    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+                    let mls_group_id = if group_id_bytes.len() == 32 {
+                        // This is a Nostr group ID, need to find the corresponding MLS group
+                        match self.mls_service.load_group_by_nostr_id(&group_id_bytes).await {
+                            Ok(Some(group_state)) => group_state.group_id,
+                            Ok(None) => {
+                                self.add_message(&format!("Error sending message: Group not found by Nostr ID"));
+                                return;
+                            },
+                            Err(e) => {
+                                self.add_message(&format!("Error sending message: {}", e));
+                                return;
+                            }
+                        }
+                    } else {
+                        // This is an MLS group ID
+                        group_id_bytes
+                    };
+                    
+                    match self.dialog_lib.send_message(&mls_group_id, message).await {
                         Ok(()) => {
                             // Message sent successfully - no need to display confirmation
                         }
@@ -1485,9 +1553,25 @@ impl App {
     async fn fetch_active_conversation_messages(&mut self) -> Result<(), String> {
         if let Some(ref active_id) = self.active_conversation {
             if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id).cloned() {
-                if let Ok(bytes) = hex::decode(&conv.id) {
-                    let group_id = bytes;
-                    match self.dialog_lib.fetch_messages(&group_id).await {
+                if let Ok(group_id_bytes) = hex::decode(&conv.id) {
+                    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+                    let mls_group_id = if group_id_bytes.len() == 32 {
+                        // This is a Nostr group ID, need to find the corresponding MLS group
+                        match self.mls_service.load_group_by_nostr_id(&group_id_bytes).await {
+                            Ok(Some(group_state)) => group_state.group_id,
+                            Ok(None) => {
+                                return Err("Group not found by Nostr ID".to_string());
+                            },
+                            Err(e) => {
+                                return Err(format!("MLS operation failed: {}", e));
+                            }
+                        }
+                    } else {
+                        // This is an MLS group ID
+                        group_id_bytes
+                    };
+                    
+                    match self.dialog_lib.fetch_messages(&mls_group_id).await {
                         Ok(result) => {
                             // First show any processing errors
                             // Processing errors are not tracked in the new version

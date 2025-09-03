@@ -36,17 +36,17 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         let credential = BasicCredential::new(public_key_hex.clone().into());
         
         // Debug: Log credential creation
-        println!("DEBUG: Creating key package credential for identity: {:?}", identity);
-        println!("DEBUG: Identity hex string: {}", public_key_hex);
-        println!("DEBUG: Identity byte length: {}", public_key_hex.len());
-        println!("DEBUG: Identity bytes: {:?}", public_key_hex.as_bytes());
-        println!("DEBUG: Created credential identity bytes: {:?}", credential.identity());
-        println!("DEBUG: Created credential identity string: {:?}", 
+        eprintln!("DEBUG: Creating key package credential for identity: {:?}", identity);
+        eprintln!("DEBUG: Identity hex string: {}", public_key_hex);
+        eprintln!("DEBUG: Identity byte length: {}", public_key_hex.len());
+        eprintln!("DEBUG: Identity bytes: {:?}", public_key_hex.as_bytes());
+        eprintln!("DEBUG: Created credential identity bytes: {:?}", credential.identity());
+        eprintln!("DEBUG: Created credential identity string: {:?}", 
                  String::from_utf8_lossy(credential.identity()));
         
         // Check if the credential we created is consistent
         let credential_check = BasicCredential::new(public_key_hex.clone().into());
-        println!("DEBUG: Credential consistency check: {}", 
+        eprintln!("DEBUG: Credential consistency check: {}", 
                  credential.identity() == credential_check.identity());
 
         // Generate signature keypair for this key package
@@ -57,7 +57,7 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         signature_keypair.store(self.provider.storage())
             .map_err(|e| Error::GenericStorageError(format!("Failed to store signature keypair: {:?}", e)))?;
         
-        println!("DEBUG: Stored signature keypair for identity: {}", identity);
+        eprintln!("DEBUG: Stored signature keypair for identity: {}", identity);
 
         // Create credential with key
         let credential_with_key = CredentialWithKey {
@@ -88,22 +88,22 @@ impl<P: openmls_traits::OpenMlsProvider> super::DialogMls<P> {
         let hash_ref = key_package.hash_ref(self.provider.crypto())?;
         
         // RACE CONDITION DEBUG: Log storage write timing
-        println!("DEBUG: About to write key package to storage with hash_ref: {}", nostr::util::hex::encode(hash_ref.as_slice()));
-        println!("DEBUG: Time before write: {:?}", std::time::SystemTime::now());
+        eprintln!("DEBUG: About to write key package to storage with hash_ref: {}", nostr::util::hex::encode(hash_ref.as_slice()));
+        eprintln!("DEBUG: Time before write: {:?}", std::time::SystemTime::now());
         
         // NOTE: The KeyPackage::builder might already store the key package
         // Let's check if it's already there first
         // NOTE: OpenMLS KeyPackage::builder().build() automatically stores the key package bundle
         // Removed manual write_key_package() call to fix double storage conflict (Whitenoise pattern)
             
-        println!("DEBUG: Key package written to storage successfully");
-        println!("DEBUG: Time after write: {:?}", std::time::SystemTime::now());
+        eprintln!("DEBUG: Key package written to storage successfully");
+        eprintln!("DEBUG: Time after write: {:?}", std::time::SystemTime::now());
         
         // VERIFY: Immediately try to read it back
         match self.provider.storage().key_package::<openmls::ciphersuite::hash_ref::HashReference, openmls::key_packages::KeyPackageBundle>(&hash_ref) {
-            Ok(Some(_)) => println!("DEBUG: ✅ Key package verified in storage immediately after write"),
-            Ok(None) => println!("DEBUG: ❌ WARNING: Key package NOT found immediately after write!"),
-            Err(e) => println!("DEBUG: ❌ ERROR reading key package after write: {:?}", e),
+            Ok(Some(_)) => eprintln!("DEBUG: ✅ Key package verified in storage immediately after write"),
+            Ok(None) => eprintln!("DEBUG: ❌ WARNING: Key package NOT found immediately after write!"),
+            Err(e) => eprintln!("DEBUG: ❌ ERROR reading key package after write: {:?}", e),
         }
         
         // NOTE: The key package bundle is now explicitly stored in the OpenMLS provider

@@ -11,6 +11,7 @@ async-trait = "0.1.88"
 chrono = "0.4.41"
 heed = "0.20"
 hex = "0.4.3"
+home = "0.5"
 nostr.workspace = true
 # MLS dependencies from dialog_mls_sql
 openmls_rust_crypto = { path = "../openmls-fork/openmls_rust_crypto", default-features = false }

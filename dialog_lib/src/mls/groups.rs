@@ -63,13 +63,13 @@ where
         let credential_with_key = self.create_credential_with_keys(creator_identity, creator_signature_keypair)?;
         
         // Debug: Log credential info
-        println!("DEBUG: Creating group with credential for identity: {:?}", creator_identity);
-        println!("DEBUG: Signature key public: {} bytes", credential_with_key.signature_key.as_slice().len());
+        eprintln!("DEBUG: Creating group with credential for identity: {:?}", creator_identity);
+        eprintln!("DEBUG: Signature key public: {} bytes", credential_with_key.signature_key.as_slice().len());
         
         // Debug: Let's validate our own credential before using it
-        println!("DEBUG: About to create MLS group with our credential");
-        println!("DEBUG: Creator credential: {:?}", credential_with_key.credential);
-        println!("DEBUG: Creator signature key length: {}", credential_with_key.signature_key.as_slice().len());
+        eprintln!("DEBUG: About to create MLS group with our credential");
+        eprintln!("DEBUG: Creator credential: {:?}", credential_with_key.credential);
+        eprintln!("DEBUG: Creator signature key length: {}", credential_with_key.signature_key.as_slice().len());
 
         // SPEC COMPLIANCE: Enable ratchet tree extension as required by NIP-EE
         let mls_group_create_config = MlsGroupCreateConfig::builder()
@@ -127,52 +127,52 @@ where
             &group_state.our_signature_public_key,
             signature_scheme
         ).ok_or_else(|| Error::GenericStorageError("Failed to load signature keypair from storage".to_string()))?;
-        println!("DEBUG: Using stored signature keypair for signature continuity");
+        eprintln!("DEBUG: Using stored signature keypair for signature continuity");
 
         // Parse the key packages
-        println!("DEBUG: Parsing {} key packages for add_members", key_packages.len());
+        eprintln!("DEBUG: Parsing {} key packages for add_members", key_packages.len());
         let parsed_packages: Vec<KeyPackage> = key_packages
             .iter()
             .enumerate()
             .map(|(i, (pubkey, data))| {
-                println!("DEBUG: Parsing key package {} for pubkey: {:?}", i, pubkey);
+                eprintln!("DEBUG: Parsing key package {} for pubkey: {:?}", i, pubkey);
                 let result = self.parse_key_package(data);
                 match &result {
                     Ok(kp) => {
-                        println!("DEBUG: Successfully parsed key package {} with ciphersuite: {:?}", i, kp.ciphersuite());
+                        eprintln!("DEBUG: Successfully parsed key package {} with ciphersuite: {:?}", i, kp.ciphersuite());
                         let hash_ref = kp.hash_ref(self.provider.crypto()).unwrap();
-                        println!("DEBUG: Key package {} hash_ref: {}", i, nostr::util::hex::encode(hash_ref.as_slice()));
+                        eprintln!("DEBUG: Key package {} hash_ref: {}", i, nostr::util::hex::encode(hash_ref.as_slice()));
                     }
-                    Err(e) => println!("DEBUG: Failed to parse key package {}: {:?}", i, e),
+                    Err(e) => eprintln!("DEBUG: Failed to parse key package {}: {:?}", i, e),
                 }
                 result
             })
             .collect::<Result<Vec<_>>>()?;
 
         // Add members and get commit and welcome
-        println!("DEBUG: About to call group.add_members with {} parsed packages", parsed_packages.len());
+        eprintln!("DEBUG: About to call group.add_members with {} parsed packages", parsed_packages.len());
         let (commit, welcome_option, group_info) = group.add_members(
             &self.provider,
             &signer, // Now using the stored signature keypair
             &parsed_packages,
         ).map_err(|e| {
-            println!("DEBUG: group.add_members FAILED: {:?}", e);
+            eprintln!("DEBUG: group.add_members FAILED: {:?}", e);
             Error::GenericStorageError(format!("Failed to add members: {:?}", e))
         })?;
-        println!("DEBUG: group.add_members succeeded");
+        eprintln!("DEBUG: group.add_members succeeded");
         
         // Debug the group_info for ratchet tree information  
         if let Some(group_info) = &group_info {
-            println!("DEBUG: GroupInfo available - contains group state information");
+            eprintln!("DEBUG: GroupInfo available - contains group state information");
             // Try to get ratchet tree info
-            println!("DEBUG: GroupInfo type: {:?}", std::any::type_name_of_val(&group_info));
+            eprintln!("DEBUG: GroupInfo type: {:?}", std::any::type_name_of_val(&group_info));
         } else {
-            println!("DEBUG: No GroupInfo returned from add_members");
+            eprintln!("DEBUG: No GroupInfo returned from add_members");
         }
         
         // CRITICAL DEBUG: Log the current group epoch and tree hash
-        println!("DEBUG: Group epoch after add_members: {}", group.epoch().as_u64());
-        println!("DEBUG: Group own leaf index: {:?}", group.own_leaf_index());
+        eprintln!("DEBUG: Group epoch after add_members: {}", group.epoch().as_u64());
+        eprintln!("DEBUG: Group own leaf index: {:?}", group.own_leaf_index());
 
         // Process welcome messages
         // welcome_option is an MlsMessageOut which contains the welcome
@@ -232,122 +232,122 @@ where
         &self,
         welcome_data: &[u8],
     ) -> Result<(MlsGroup, NostrGroupDataExtension)> {
-        println!("DEBUG: Parsing welcome message - {} bytes", welcome_data.len());
+        eprintln!("DEBUG: Parsing welcome message - {} bytes", welcome_data.len());
         
         // Parse the MLS message
         let welcome_message_in = MlsMessageIn::tls_deserialize(&mut &welcome_data[..])?;
-        println!("DEBUG: Successfully deserialized MLS message");
+        eprintln!("DEBUG: Successfully deserialized MLS message");
         
         // Extract the welcome from the message
         let welcome: Welcome = match welcome_message_in.extract() {
             MlsMessageBodyIn::Welcome(welcome) => {
-                println!("DEBUG: Successfully extracted welcome from message");
+                eprintln!("DEBUG: Successfully extracted welcome from message");
                 welcome
             }
             _ => return Err(Error::UnsupportedMessage("Not a welcome message".to_string())),
         };
         
         // Debug: Show welcome secrets and more details
-        println!("DEBUG: Welcome has {} secrets", welcome.secrets().len());
+        eprintln!("DEBUG: Welcome has {} secrets", welcome.secrets().len());
         for (i, secret) in welcome.secrets().iter().enumerate() {
-            println!("DEBUG: Secret {}: hash_ref = {}", i, nostr::util::hex::encode(secret.new_member().as_slice()));
+            eprintln!("DEBUG: Secret {}: hash_ref = {}", i, nostr::util::hex::encode(secret.new_member().as_slice()));
         }
         
         // Try to get more info about the welcome (using available public API)
-        println!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
+        eprintln!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
         
         // SPEC COMPLIANCE: Enable ratchet tree extension for welcome processing too
         let mls_group_config = MlsGroupJoinConfig::builder()
             .use_ratchet_tree_extension(true)  // REQUIRED by NIP-EE spec line 119
             .build();
         
-        println!("DEBUG: Creating staged welcome...");
-        println!("DEBUG: MLS group config: {:?}", mls_group_config);
+        eprintln!("DEBUG: Creating staged welcome...");
+        eprintln!("DEBUG: MLS group config: {:?}", mls_group_config);
         
         // RACE CONDITION DEBUG: Add timing information
-        println!("DEBUG: Time before storage access: {:?}", std::time::SystemTime::now());
+        eprintln!("DEBUG: Time before storage access: {:?}", std::time::SystemTime::now());
         
-        println!("DEBUG: Provider storage has {} items", {
+        eprintln!("DEBUG: Provider storage has {} items", {
             // Try to get some info about storage contents
             "unknown" // We can't easily count without more complex introspection
         });
         
         // CRITICAL DEBUG: Check if we need to wait for storage operations
-        println!("DEBUG: Checking if storage might have pending operations...");
+        eprintln!("DEBUG: Checking if storage might have pending operations...");
         
         // Let's try to see what key packages are available in storage
-        println!("DEBUG: Checking provider crypto capabilities...");
+        eprintln!("DEBUG: Checking provider crypto capabilities...");
         let crypto = self.provider.crypto();
-        println!("DEBUG: Crypto provider type: {:?}", std::any::type_name_of_val(&crypto));
+        eprintln!("DEBUG: Crypto provider type: {:?}", std::any::type_name_of_val(&crypto));
         
         // Try to check what's in storage for the expected key package
         let storage = self.provider.storage();
         for (_i, secret) in welcome.secrets().iter().enumerate() {
             let hash_ref = secret.new_member();
             let hash_ref_hex = nostr::util::hex::encode(hash_ref.as_slice());
-            println!("DEBUG: Trying to find key package with hash_ref: {}", hash_ref_hex);
+            eprintln!("DEBUG: Trying to find key package with hash_ref: {}", hash_ref_hex);
             
             // Try to read the key package from storage with explicit types
             match storage.key_package::<openmls::ciphersuite::hash_ref::HashReference, openmls::key_packages::KeyPackageBundle>(&hash_ref) {
                 Ok(Some(key_package_bundle)) => {
-                    println!("DEBUG: Found key package bundle in storage for hash_ref: {}", hash_ref_hex);
+                    eprintln!("DEBUG: Found key package bundle in storage for hash_ref: {}", hash_ref_hex);
                     
                     // Try to get the key package and check its properties
                     let key_package = key_package_bundle.key_package();
-                    println!("DEBUG: Key package ciphersuite: {:?}", key_package.ciphersuite());
+                    eprintln!("DEBUG: Key package ciphersuite: {:?}", key_package.ciphersuite());
                     
                     // CRITICAL DEBUG: Check the key package's leaf node and credential
                     let leaf_node = key_package.leaf_node();
                     let credential = leaf_node.credential();
-                    println!("DEBUG: Key package credential type: {:?}", credential.credential_type());
+                    eprintln!("DEBUG: Key package credential type: {:?}", credential.credential_type());
                     // Check credential details based on type
                     match credential.credential_type() {
                         openmls::prelude::CredentialType::Basic => {
-                            println!("DEBUG: Key package has Basic credential type");
+                            eprintln!("DEBUG: Key package has Basic credential type");
                             // Note: Can't access identity directly in newer OpenMLS versions
                         }
-                        _ => println!("DEBUG: Key package has non-Basic credential type"),
+                        _ => eprintln!("DEBUG: Key package has non-Basic credential type"),
                     }
                     
                     // Check the signature key in the leaf node
                     let signature_key = leaf_node.signature_key();
-                    println!("DEBUG: Key package signature key length: {} bytes", signature_key.as_slice().len());
-                    println!("DEBUG: Key package signature key (first 8 bytes): {:?}", 
+                    eprintln!("DEBUG: Key package signature key length: {} bytes", signature_key.as_slice().len());
+                    eprintln!("DEBUG: Key package signature key (first 8 bytes): {:?}", 
                              &signature_key.as_slice()[..8.min(signature_key.as_slice().len())]);
                     
-                    println!("DEBUG: Key package found and accessible")
+                    eprintln!("DEBUG: Key package found and accessible")
                 }
                 Ok(None) => {
-                    println!("DEBUG: No key package found in storage for hash_ref: {}", hash_ref_hex);
+                    eprintln!("DEBUG: No key package found in storage for hash_ref: {}", hash_ref_hex);
                 }
                 Err(e) => {
-                    println!("DEBUG: Error reading key package from storage: {:?}", e);
+                    eprintln!("DEBUG: Error reading key package from storage: {:?}", e);
                 }
             }
         }
         
         // Add debugging around welcome message structure
-        println!("DEBUG: Analyzing welcome message structure...");
-        println!("DEBUG: Welcome message will use ratchet tree reconstruction from commit history");
+        eprintln!("DEBUG: Analyzing welcome message structure...");
+        eprintln!("DEBUG: Welcome message will use ratchet tree reconstruction from commit history");
         
         // Check welcome structure
-        println!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
+        eprintln!("DEBUG: Welcome secrets count: {}", welcome.secrets().len());
         for (i, _secret) in welcome.secrets().iter().enumerate() {
-            println!("DEBUG: Welcome secret {} encrypted to key package hash", i);
+            eprintln!("DEBUG: Welcome secret {} encrypted to key package hash", i);
         }
         
         // FINAL FIX ATTEMPT: Since we can't get the ratchet tree easily, 
         // let's try a completely different approach - use the simplest possible configuration
-        println!("DEBUG: Using simplest possible configuration to avoid ratchet tree issues");
+        eprintln!("DEBUG: Using simplest possible configuration to avoid ratchet tree issues");
         
         // CRITICAL DEBUG: Log provider state before StagedWelcome creation
-        println!("DEBUG: === PRE-STAGEDWELCOME STATE CHECK ===");
-        println!("DEBUG: Provider type: {:?}", std::any::type_name_of_val(&self.provider));
-        println!("DEBUG: Crypto provider: {:?}", std::any::type_name_of_val(self.provider.crypto()));
-        println!("DEBUG: Storage provider: {:?}", std::any::type_name_of_val(self.provider.storage()));
+        eprintln!("DEBUG: === PRE-STAGEDWELCOME STATE CHECK ===");
+        eprintln!("DEBUG: Provider type: {:?}", std::any::type_name_of_val(&self.provider));
+        eprintln!("DEBUG: Crypto provider: {:?}", std::any::type_name_of_val(self.provider.crypto()));
+        eprintln!("DEBUG: Storage provider: {:?}", std::any::type_name_of_val(self.provider.storage()));
         
         // Check if this is a timing issue
-        println!("DEBUG: About to create StagedWelcome...");
+        eprintln!("DEBUG: About to create StagedWelcome...");
         
         // Create staged welcome with detailed error logging - FINAL ATTEMPT
         let staged_welcome = StagedWelcome::new_from_welcome(
@@ -356,26 +356,26 @@ where
             welcome,
             None, // KEEP AS NONE - this should work with proper MLS group join config
         ).map_err(|e| {
-            println!("DEBUG: StagedWelcome creation failed with: {:?}", e);
-            println!("DEBUG: Error kind: {}", std::any::type_name_of_val(&e));
+            eprintln!("DEBUG: StagedWelcome creation failed with: {:?}", e);
+            eprintln!("DEBUG: Error kind: {}", std::any::type_name_of_val(&e));
             
             // Try to extract more specific error info
             let error_string = format!("{:?}", e);
             if error_string.contains("InvalidNodeSignature") {
-                println!("DEBUG: Found InvalidNodeSignature error in: {}", error_string);
-                println!("DEBUG: This suggests a signature validation failed during ratchet tree reconstruction");
-                println!("DEBUG: Possible causes:");
-                println!("DEBUG: 1. Key package credential doesn't match tree node signature");
-                println!("DEBUG: 2. Tree node signature was created with different key");
-                println!("DEBUG: 3. Credential encoding differs between Alice and Bob");
-                println!("DEBUG: 4. The ratchet tree extension has a bug in signature validation");
-                println!("DEBUG: NOTE: This is likely an OpenMLS bug or version issue");
+                eprintln!("DEBUG: Found InvalidNodeSignature error in: {}", error_string);
+                eprintln!("DEBUG: This suggests a signature validation failed during ratchet tree reconstruction");
+                eprintln!("DEBUG: Possible causes:");
+                eprintln!("DEBUG: 1. Key package credential doesn't match tree node signature");
+                eprintln!("DEBUG: 2. Tree node signature was created with different key");
+                eprintln!("DEBUG: 3. Credential encoding differs between Alice and Bob");
+                eprintln!("DEBUG: 4. The ratchet tree extension has a bug in signature validation");
+                eprintln!("DEBUG: NOTE: This is likely an OpenMLS bug or version issue");
             }
             if error_string.contains("TreeSync") {
-                println!("DEBUG: Found TreeSync error in: {}", error_string);
+                eprintln!("DEBUG: Found TreeSync error in: {}", error_string);
             }
             if error_string.contains("RatchetTree") {
-                println!("DEBUG: Found RatchetTree error in: {}", error_string);
+                eprintln!("DEBUG: Found RatchetTree error in: {}", error_string);
             }
             
             Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e))
@@ -557,7 +557,7 @@ where
         
         // Get current epoch for tracking
         let epoch = group.epoch().as_u64();
-        println!("DEBUG: Encrypting message at epoch: {}", epoch);
+        eprintln!("DEBUG: Encrypting message at epoch: {}", epoch);
         
         // Export secret for NIP-44 encryption (following NIP-EE spec)
         let exporter_secret = group.export_secret(
@@ -566,7 +566,7 @@ where
             b"nostr", // Use same context as vendor/nostr/mls for interoperability
             32,
         )?;
-        println!("DEBUG: Exported secret for epoch {} for NIP-44 encryption", epoch);
+        eprintln!("DEBUG: Exported secret for epoch {} for NIP-44 encryption", epoch);
         
         // Serialize the MLS message
         let mls_ciphertext = mls_message.tls_serialize_detached()?;
@@ -603,19 +603,19 @@ where
         // Capture previous state before processing commit (to preserve epoch secrets)
         let previous_state = self.export_group_state(&group).ok();
         
-        println!("DEBUG: decrypt_message: Current group epoch before processing: {}", group.epoch().as_u64());
+        eprintln!("DEBUG: decrypt_message: Current group epoch before processing: {}", group.epoch().as_u64());
         
         // Parse the MLS message following vendor pattern
         let message_in = MlsMessageIn::tls_deserialize(&mut &ciphertext[..])?;
         
         // Debug the message epoch
         if let Some(msg_epoch) = message_in.epoch_debug() {
-            println!("DEBUG: Received message for epoch: {}", msg_epoch);
+            eprintln!("DEBUG: Received message for epoch: {}", msg_epoch);
             if msg_epoch != group.epoch().as_u64() {
-                println!("DEBUG: WARNING: Message epoch {} != current group epoch {}", msg_epoch, group.epoch().as_u64());
+                eprintln!("DEBUG: WARNING: Message epoch {} != current group epoch {}", msg_epoch, group.epoch().as_u64());
             }
         } else {
-            println!("DEBUG: Received non-protocol message (welcome/groupinfo/keypackage)");
+            eprintln!("DEBUG: Received non-protocol message (welcome/groupinfo/keypackage)");
         }
         
         // Convert to protocol message based on message type
@@ -767,16 +767,16 @@ where
         &self,
         welcome_data: &[u8],
     ) -> Result<(StagedWelcome, NostrGroupDataExtension)> {
-        println!("DEBUG: Parsing welcome message to staged - {} bytes", welcome_data.len());
+        eprintln!("DEBUG: Parsing welcome message to staged - {} bytes", welcome_data.len());
         
         // Parse the MLS message
         let welcome_message_in = MlsMessageIn::tls_deserialize(&mut &welcome_data[..])?;
-        println!("DEBUG: Successfully deserialized MLS message");
+        eprintln!("DEBUG: Successfully deserialized MLS message");
         
         // Extract the welcome from the message
         let welcome: Welcome = match welcome_message_in.extract() {
             MlsMessageBodyIn::Welcome(welcome) => {
-                println!("DEBUG: Successfully extracted welcome from message");
+                eprintln!("DEBUG: Successfully extracted welcome from message");
                 welcome
             }
             _ => return Err(Error::UnsupportedMessage("Not a welcome message".to_string())),
@@ -787,7 +787,7 @@ where
             .use_ratchet_tree_extension(true)  // REQUIRED by NIP-EE spec line 119
             .build();
         
-        println!("DEBUG: Creating staged welcome with Whitenoise pattern...");
+        eprintln!("DEBUG: Creating staged welcome with Whitenoise pattern...");
         
         // Create staged welcome - this is where the error typically occurs
         let staged_welcome = StagedWelcome::new_from_welcome(
@@ -796,7 +796,7 @@ where
             welcome,
             None, // No ratchet tree parameter 
         ).map_err(|e| {
-            println!("DEBUG: StagedWelcome creation failed with: {:?}", e);
+            eprintln!("DEBUG: StagedWelcome creation failed with: {:?}", e);
             Error::GenericStorageError(format!("Failed to create staged welcome: {:?}", e))
         })?;
         
@@ -806,7 +806,7 @@ where
             staged_welcome.group_context()
         )?;
         
-        println!("DEBUG: Successfully created staged welcome and extracted group data");
+        eprintln!("DEBUG: Successfully created staged welcome and extracted group data");
         
         Ok((staged_welcome, nostr_group_data))
     }

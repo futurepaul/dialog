@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use home::home_dir;
-use nostr::{PublicKey, Keys};
+use nostr::Keys;
 use nostr_sdk::prelude::*;
 use dialog_lib::{UnifiedEventStore, Result as DialogResult, DialogError, DialogLib};
 use dialog_lib::mls_service::MlsService;
@@ -37,7 +36,7 @@ impl CliStorage {
     }
     
     pub async fn new_offline_sqlite(keys: Keys) -> DialogResult<Self> {
-        let storage_path = get_user_storage_path(&keys.public_key())?;
+        let storage_path = dialog_lib::get_user_storage_path(&keys.public_key())?;
         
         // Create directory if it doesn't exist
         std::fs::create_dir_all(&storage_path)
@@ -72,7 +71,7 @@ impl CliStorage {
     }
     
     pub async fn new_with_relay_sqlite(keys: Keys, relay_url: String) -> DialogResult<Self> {
-        let storage_path = get_user_storage_path(&keys.public_key())?;
+        let storage_path = dialog_lib::get_user_storage_path(&keys.public_key())?;
         
         // Create directory if it doesn't exist
         std::fs::create_dir_all(&storage_path)
@@ -227,8 +226,3 @@ impl CliStorage {
     }
 }
 
-pub fn get_user_storage_path(pubkey: &PublicKey) -> DialogResult<PathBuf> {
-    let home = home_dir().ok_or_else(|| DialogError::General("Could not find home directory".into()))?;
-    let pubkey_hex = pubkey.to_hex();
-    Ok(home.join(".dialog").join(pubkey_hex))
-}

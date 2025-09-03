@@ -46,6 +46,7 @@ use nostr_sdk::Client;
 use nostr::{Tag, TagKind, EventBuilder, Kind, Filter, Metadata, SingleLetterTag};
 use tokio::sync::{mpsc, RwLock, Mutex};
 use std::time::Duration;
+use home::home_dir;
 
 /// Main interface for the dialog library
 pub struct DialogLib {
@@ -608,10 +609,15 @@ impl DialogLib {
         &self.client
     }
     
+    /// Get the MLS service for direct group operations
+    pub fn mls_service(&self) -> &Arc<MlsService> {
+        &self.mls_service
+    }
+    
     /// Publish key packages to the relay
     pub async fn publish_key_packages(&self, count: u32) -> Result<Vec<String>> {
-        println!("🟢 DialogLib@{:p} - publish_key_packages called with count: {}", self, count);
-        println!("🟢 DialogLib using MLS service: {:p}", &*self.mls_service);
+        eprintln!("🟢 DialogLib@{:p} - publish_key_packages called with count: {}", self, count);
+        eprintln!("🟢 DialogLib using MLS service: {:p}", &*self.mls_service);
         let mut event_ids = Vec::new();
         
         // Generate multiple key packages
@@ -781,7 +787,7 @@ impl DialogLib {
     /// Accept a group invite
     pub async fn accept_invite(&self, group_id: &str) -> Result<()> {
         debug_log!("🎭 DIALOGLIB: accept_invite called for group: {}", group_id);
-        println!("🟢 DialogLib@{:p} using MLS service: {:p}", self, &*self.mls_service);
+        eprintln!("🟢 DialogLib@{:p} using MLS service: {:p}", self, &*self.mls_service);
         
         // Find the invite in our cache
         let invites = self.pending_invites.read().await;
@@ -798,7 +804,7 @@ impl DialogLib {
         
         // Process the welcome message
         debug_log!("🎁 DIALOGLIB: Processing welcome message via MlsService...");
-        println!("🟢 About to call process_welcome on MLS service: {:p}", &*self.mls_service);
+        eprintln!("🟢 About to call process_welcome on MLS service: {:p}", &*self.mls_service);
         let _join_result = self.mls_service.process_welcome(&invite.welcome_data).await?;
         debug_log!("✅ DIALOGLIB: Welcome processing completed successfully");
         
@@ -1259,8 +1265,8 @@ impl DialogLib {
             ).await
             .map_err(|e| DialogError::General(format!("Failed to create gift wrap: {}", e)))?;
             
-            println!("    DEBUG: Created gift wrap event: {}", gift_wrapped.id);
-            println!("    DEBUG: Gift wrap pubkey: {}", gift_wrapped.pubkey);
+            eprintln!("    DEBUG: Created gift wrap event: {}", gift_wrapped.id);
+            eprintln!("    DEBUG: Gift wrap pubkey: {}", gift_wrapped.pubkey);
             
             // Check relay status before sending
             let relays = self.client.relays().await;
@@ -1307,4 +1313,21 @@ impl DialogLib {
         
         Ok(())
     }
+}
+
+/// Get the storage path for a given public key, with DIALOG_PATH environment variable support
+/// 
+/// This function provides consistent storage path logic across CLI and TUI:
+/// 1. If DIALOG_PATH env var is set, use that directly (for testing)
+/// 2. Otherwise, use ~/.dialog/<pubkey_hex>/ (default)
+pub fn get_user_storage_path(pubkey: &PublicKey) -> Result<PathBuf> {
+    // First check if DIALOG_PATH env var is set (for testing/compatibility)
+    if let Ok(dialog_path) = std::env::var("DIALOG_PATH") {
+        return Ok(PathBuf::from(dialog_path));
+    }
+    
+    // Default: ~/.dialog/<pubkey_hex>
+    let home = home_dir().ok_or_else(|| DialogError::General("Could not find home directory".into()))?;
+    let pubkey_hex = pubkey.to_hex();
+    Ok(home.join(".dialog").join(pubkey_hex))
 }

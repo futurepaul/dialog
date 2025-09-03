@@ -49,7 +49,7 @@ async fn test_key_package_generation_and_storage() {
     assert_eq!(bundle.key_package, result.serialized_key_package);
     assert!(!bundle.hash_ref.is_empty());
     
-    println!("✓ Key package generation and storage test passed");
+    eprintln!("✓ Key package generation and storage test passed");
 }
 
 #[tokio::test]
@@ -76,7 +76,7 @@ async fn test_key_package_accessibility_in_openmls() {
     
     assert!(retrieved_bundle.is_some());
     
-    println!("✓ Key package accessibility in OpenMLS test passed");
+    eprintln!("✓ Key package accessibility in OpenMLS test passed");
 }
 
 #[tokio::test]
@@ -128,7 +128,7 @@ async fn test_key_package_restoration_across_sessions() {
         }
     }
     
-    println!("✓ Key package restoration across sessions test passed");
+    eprintln!("✓ Key package restoration across sessions test passed");
 }
 
 #[tokio::test]
@@ -166,7 +166,7 @@ async fn test_storage_consistency_verification() {
         assert!(retrieved_bundle.is_some());
     }
     
-    println!("✓ Storage consistency verification test passed");
+    eprintln!("✓ Storage consistency verification test passed");
 }
 
 #[tokio::test]
@@ -198,7 +198,7 @@ async fn test_key_package_expiry_handling() {
     // Allow for some variance due to test execution time
     assert!(diff < 3600); // Within 1 hour
     
-    println!("✓ Key package expiry handling test passed");
+    eprintln!("✓ Key package expiry handling test passed");
 }
 
 #[tokio::test]
@@ -212,7 +212,7 @@ async fn test_multiple_key_packages_storage() {
     for i in 0..5 {
         let result = service.generate_key_package().await.unwrap();
         results.push(result);
-        println!("Generated key package {}", i + 1);
+        eprintln!("Generated key package {}", i + 1);
         
         // Delay to ensure different timestamps (nostr timestamps have second precision)
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
@@ -227,34 +227,34 @@ async fn test_multiple_key_packages_storage() {
         .kind(crate::event_kinds::MLS_KEY_PACKAGE_BUNDLE)
         .author(store.keys().public_key());
     let all_events = store.query_events(debug_filter).await.unwrap();
-    println!("DEBUG: Found {} total events of kind 30001", all_events.len());
+    eprintln!("DEBUG: Found {} total events of kind 30001", all_events.len());
     
     // Also check the raw backend
     let all_events_raw = store.backend().get_all_events().unwrap();
     let kind_30001_events: Vec<_> = all_events_raw.iter()
         .filter(|e| e.kind == crate::event_kinds::MLS_KEY_PACKAGE_BUNDLE)
         .collect();
-    println!("DEBUG: Found {} raw events of kind 30001 in backend", kind_30001_events.len());
+    eprintln!("DEBUG: Found {} raw events of kind 30001 in backend", kind_30001_events.len());
     
     // Debug raw events
     for (i, event) in kind_30001_events.iter().enumerate() {
-        println!("  Raw Event {}: id={}, created_at={}", i + 1, event.id, event.created_at);
+        eprintln!("  Raw Event {}: id={}, created_at={}", i + 1, event.id, event.created_at);
     }
     
     for (i, event) in all_events.iter().enumerate() {
-        println!("  Event {}: id={}, created_at={}", i + 1, event.id, event.created_at);
+        eprintln!("  Event {}: id={}, created_at={}", i + 1, event.id, event.created_at);
         // Look for d tag
         for tag in event.tags.iter() {
             let tag_kind = tag.kind();
             if tag_kind == nostr::TagKind::d() {
-                println!("    d-tag: {:?}", tag.content());
+                eprintln!("    d-tag: {:?}", tag.content());
             }
         }
     }
     
-    println!("Expected 5 bundles, found {}", bundles.len());
+    eprintln!("Expected 5 bundles, found {}", bundles.len());
     for (i, bundle) in bundles.iter().enumerate() {
-        println!("Bundle {}: hash={}", i+1, hex::encode(&bundle.hash_ref));
+        eprintln!("Bundle {}: hash={}", i+1, hex::encode(&bundle.hash_ref));
     }
     assert_eq!(bundles.len(), 5);
     
@@ -272,10 +272,10 @@ async fn test_multiple_key_packages_storage() {
             .unwrap();
         
         assert!(retrieved_bundle.is_some());
-        println!("✓ Key package {} is accessible in OpenMLS", i + 1);
+        eprintln!("✓ Key package {} is accessible in OpenMLS", i + 1);
     }
     
-    println!("✓ Multiple key packages storage test passed");
+    eprintln!("✓ Multiple key packages storage test passed");
 }
 
 #[tokio::test]
@@ -300,8 +300,8 @@ async fn test_key_package_uniqueness() {
         
         // Verify uniqueness
         assert!(hash_refs.insert(hash_ref.as_slice().to_vec()));
-        println!("Key package {} has unique hash reference", i + 1);
+        eprintln!("Key package {} has unique hash reference", i + 1);
     }
     
-    println!("✓ Key package uniqueness test passed");
+    eprintln!("✓ Key package uniqueness test passed");
 }

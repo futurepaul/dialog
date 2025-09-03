@@ -20,6 +20,13 @@ mod theme;
 use app::App;
 use dialog_lib::{AppResult, Keys};
 
+
+fn get_data_dir(keys: &Keys) -> Result<PathBuf> {
+    // Use the same storage path logic as CLI
+    dialog_lib::get_user_storage_path(&keys.public_key())
+        .map_err(|e| anyhow::anyhow!("Failed to get storage path: {}", e))
+}
+
 fn find_and_load_env() {
     // First try the standard dotenv() which looks for .env in current dir
     dotenv().ok();
@@ -42,44 +49,42 @@ fn find_and_load_env() {
     }
 }
 
-fn get_data_dir() -> Result<PathBuf> {
-    // Try to get platform-specific data directory
-    if let Some(data_dir) = dirs::data_dir() {
-        Ok(data_dir.join("dialog"))
-    } else if let Ok(home) = env::var("HOME") {
-        // Fallback to home directory
-        Ok(PathBuf::from(home).join(".dialog"))
-    } else {
-        // Last resort - current directory
-        Ok(PathBuf::from(".dialog"))
-    }
-}
-
-fn get_secret_key(key_arg: &str) -> Result<String> {
-    match key_arg {
-        "bob" => {
-            find_and_load_env();
-            env::var("BOB_SK_HEX")
-                .map_err(|_| anyhow::anyhow!("BOB_SK_HEX not found in environment variables"))
-        }
-        "alice" => {
-            find_and_load_env();
-            env::var("ALICE_SK_HEX")
-                .map_err(|_| anyhow::anyhow!("ALICE_SK_HEX not found in environment variables"))
-        }
-        hex_key => {
-            // Validate that it looks like a hex string
-            if hex_key.len() == 64 && hex_key.chars().all(|c| c.is_ascii_hexdigit()) {
-                Ok(hex_key.to_string())
-            } else {
-                Err(anyhow::anyhow!("Key must be either 'bob', 'alice', or a 64-character hex string"))
-            }
-        }
-    }
+fn get_secret_key() -> Result<String> {
+    // Just like CLI: load dotenv files and read DIALOG_SECRET_KEY from environment
+    find_and_load_env();
+    env::var("DIALOG_SECRET_KEY")
+        .map_err(|_| anyhow::anyhow!(
+            "DIALOG_SECRET_KEY environment variable not found. \
+            Create a .env file with DIALOG_SECRET_KEY=\"your_key_here\""
+        ))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Suppress stderr (which contains OpenMLS debug eprintln! statements) when running TUI
+    // This prevents the debug logs from messing up the terminal interface
+    
+    // Check if we want to keep debug output (useful for development)
+    let keep_debug = std::env::var("DIALOG_TUI_DEBUG").is_ok();
+    
+    if !keep_debug {
+        // Redirect stderr to /dev/null on Unix systems
+        #[cfg(unix)]
+        {
+            use std::fs::OpenOptions;
+            use std::os::unix::io::AsRawFd;
+            
+            let null_file = OpenOptions::new()
+                .write(true)
+                .open("/dev/null")
+                .map_err(|e| anyhow::anyhow!("Failed to open /dev/null: {}", e))?;
+            
+            unsafe {
+                libc::dup2(null_file.as_raw_fd(), libc::STDERR_FILENO);
+            }
+        }
+    }
+
     // Set up logging
     tracing_subscriber::fmt()
         .with_env_filter("dialog_tui=debug")
@@ -90,13 +95,6 @@ async fn main() -> Result<()> {
         .version("0.1.0")
         .about("Terminal UI for Dialog messaging")
         .arg(
-            Arg::new("key")
-                .long("key")
-                .value_name("KEY")
-                .help("Secret key for identity: 'bob', 'alice', or hex string")
-                .required(true),
-        )
-        .arg(
             Arg::new("ephemeral")
                 .long("ephemeral")
                 .help("Use ephemeral (in-memory) storage instead of persistent SQLite")
@@ -104,14 +102,13 @@ async fn main() -> Result<()> {
         )
         .get_matches();
 
-    let key_arg = matches.get_one::<String>("key").unwrap();
-    let sk_hex = get_secret_key(key_arg)?;
+    let sk_hex = get_secret_key()?;
     let keys = Keys::parse(&sk_hex)
         .map_err(|e| anyhow::anyhow!("Failed to parse secret key: {}", e))?;
     
     let use_ephemeral = matches.get_flag("ephemeral");
 
-    info!("Starting Dialog TUI with MLS operations for key: {}", key_arg);
+    info!("Starting Dialog TUI with MLS operations for pubkey: {}", keys.public_key());
 
     // Setup terminal
     enable_raw_mode().map_err(|e| anyhow::anyhow!("Failed to enable raw mode: {}", e))?;
@@ -128,9 +125,8 @@ async fn main() -> Result<()> {
         dialog_lib::DialogLib::new_with_keys(keys).await
             .map_err(|e| anyhow::anyhow!("Failed to initialize MLS service: {}", e))?
     } else {
-        let data_dir = get_data_dir()?;
-        let db_path = data_dir.join(format!("{}.db", key_arg));
-        info!("Using persistent storage at: {:?}", db_path);
+        let storage_dir = get_data_dir(&keys)?;
+        info!("Using persistent storage at: {:?}", storage_dir);
         
         // Get relay URL from config
         let config = dialog_lib::DialogConfig::new();
@@ -141,7 +137,7 @@ async fn main() -> Result<()> {
         dialog_lib::DialogLib::new_with_storage(
             keys,
             relay_url,
-            db_path
+            storage_dir
         ).await
         .map_err(|e| anyhow::anyhow!("Failed to initialize MLS service with storage: {}", e))?
     };
