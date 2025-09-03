@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_textarea::TextArea;
 use tokio::sync::mpsc;
 use ratatui::widgets::ListState;
-use dialog_lib::{DialogLib, Contact, Conversation, ConnectionStatus, AppMode, AppResult, ToBech32, hex, UiUpdate, PendingInvite, PublicKey};
+use dialog_lib::{DialogLib, Contact, Conversation, ConnectionStatus, AppMode, AppResult, ToBech32, hex, UiUpdate, PendingInvite, PublicKey, Message};
 use dialog_lib::mls_service::MlsService;
 use std::sync::Arc;
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
@@ -67,7 +67,8 @@ pub struct App {
     pub contact_count: usize,
     pub pending_invites: usize,
     pub pending_invites_list: Vec<PendingInvite>,
-    pub messages: Vec<StatusMessage>,
+    pub messages: Vec<StatusMessage>,  // For system messages/status
+    pub conversation_messages: std::collections::HashMap<String, Vec<Message>>, // Per-conversation message history
     pub scroll_offset: usize,
     pub contacts: Vec<Contact>,
     pub conversations: Vec<Conversation>,
@@ -173,7 +174,8 @@ impl App {
             contact_count: contacts.len(),
             pending_invites,
             pending_invites_list,
-            messages: Vec::new(),
+            messages: Vec::new(),  // System messages
+            conversation_messages: std::collections::HashMap::new(), // Per-conversation messages
             scroll_offset: 0,
             contacts,
             conversations,
@@ -295,8 +297,8 @@ impl App {
                 // If we're in search mode, accept the selected suggestion
                 if self.is_searching && self.is_chat_switching && !self.conversation_suggestions.is_empty() {
                     if let Some(conversation_id) = self.accept_suggestion() {
-                        // Handle conversation switch asynchronously
-                        let _ = self.dialog_lib.switch_conversation(&conversation_id).await;
+                        // Handle conversation switch with proper message loading
+                        let _ = self.switch_to_conversation(conversation_id).await;
                     }
                     return AppResult::Continue;
                 }
@@ -669,12 +671,7 @@ impl App {
                                 let conv = self.conversations[i].clone();
                                 self.selection_mode = SelectionMode::None;
                                 
-                                if let Ok(()) = self.dialog_lib.switch_conversation(&conv.id).await {
-                                    self.active_conversation = Some(conv.id.clone());
-                                    self.add_message(&format!("Switched to conversation: {}", conv.name));
-                                    self.add_message("");
-                                    self.add_message("Use /fetch to load messages from this conversation");
-                                }
+                                let _ = self.switch_to_conversation(conv.id.clone()).await;
                             }
                         }
                     }
@@ -766,10 +763,7 @@ impl App {
                                     self.refresh_data().await;
                                     
                                     // Auto-switch to the newly created group
-                                    if let Ok(()) = self.dialog_lib.switch_conversation(&group_id).await {
-                                        self.active_conversation = Some(group_id.clone());
-                                        self.add_message(&format!("📍 Auto-switched to group: {}", group_name));
-                                    }
+                                    let _ = self.switch_to_conversation(group_id).await;
                                 }
                                 Err(e) => {
                                     self.add_message(&format!("❌ Error creating group: {}", e));
@@ -804,13 +798,8 @@ impl App {
                                     // Refresh data to get the new conversation
                                     self.refresh_data().await;
                                     
-                                    // Auto-switch to the newly joined group
-                                    if let Ok(()) = self.dialog_lib.switch_conversation(&group_id).await {
-                                        self.active_conversation = Some(group_id.clone());
-                                        if let Some(conv) = self.conversations.iter().find(|c| c.id == group_id) {
-                                            self.add_message(&format!("📍 Auto-switched to group: {}", conv.name));
-                                        }
-                                    }
+                                    // Auto-switch to the newly joined group  
+                                    let _ = self.switch_to_conversation(group_id).await;
                                 }
                                 Err(e) => {
                                     self.add_message(&format!("❌ Error accepting invite: {}", e));
@@ -964,10 +953,7 @@ impl App {
                             self.refresh_data().await;
                             
                             // Auto-switch to the newly created group
-                            if let Ok(()) = self.dialog_lib.switch_conversation(&group_id).await {
-                                self.active_conversation = Some(group_id.clone());
-                                self.add_message(&format!("📍 Auto-switched to group: {}", group_name));
-                            }
+                            let _ = self.switch_to_conversation(group_id).await;
                         }
                         Err(e) => {
                             self.add_message(&format!("❌ Error creating group: {}", e));
@@ -1369,16 +1355,11 @@ impl App {
                 }
             }
             "/fetch" => {
-                // Check if we're connected first
-                if self.connection_status != ConnectionStatus::Connected {
-                    self.add_message("❌ Cannot fetch messages - not connected to relay");
-                    self.add_message("Use /connect to establish a connection first");
-                    return;
-                }
-                
-                self.add_message("Fetching messages...");
-                if let Err(e) = self.fetch_active_conversation_messages().await {
+                self.add_message("Fetching new messages...");
+                if let Err(e) = self.fetch_new_messages_for_active_conversation().await {
                     self.add_message_with_type(&format!("❌ {}", e), MessageType::Error);
+                } else {
+                    self.add_message("✅ Fetch complete");
                 }
             }
             _ => {
@@ -1435,6 +1416,152 @@ impl App {
 
     pub fn add_message(&mut self, message: &str) {
         self.add_message_with_type(message, MessageType::Normal);
+    }
+    
+    /// Switch to a conversation with proper message handling
+    pub async fn switch_to_conversation(&mut self, conversation_id: String) -> Result<(), String> {
+        // Don't switch if already active
+        if self.active_conversation.as_ref() == Some(&conversation_id) {
+            return Ok(());
+        }
+        
+        // Update dialog_lib state
+        if let Err(e) = self.dialog_lib.switch_conversation(&conversation_id).await {
+            return Err(format!("Failed to switch conversation: {}", e));
+        }
+        
+        self.active_conversation = Some(conversation_id.clone());
+        
+        // Find conversation name for display
+        let conv_name = self.conversations.iter()
+            .find(|c| c.id == conversation_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| conversation_id.clone());
+        
+        // Add system message about switching
+        self.add_message_with_type(&format!("📍 Switched to: {}", conv_name), MessageType::Info);
+        
+        // Load initial message history for this conversation
+        match self.load_conversation_messages(&conversation_id).await {
+            Ok(messages) => {
+                // Store messages for this conversation
+                self.conversation_messages.insert(conversation_id.clone(), messages.clone());
+                
+                // Display messages
+                if messages.is_empty() {
+                    self.add_message("No messages in this conversation yet.");
+                } else {
+                    self.add_message(&format!("Loaded {} messages:", messages.len()));
+                    self.display_conversation_messages(&conversation_id);
+                }
+            }
+            Err(e) => {
+                self.add_message_with_type(&format!("❌ Failed to load messages: {}", e), MessageType::Error);
+            }
+        }
+        
+        Ok(())
+    }
+    
+    /// Load messages for a specific conversation  
+    async fn load_conversation_messages(&mut self, conversation_id: &str) -> Result<Vec<Message>, String> {
+        if let Ok(group_id_bytes) = hex::decode(conversation_id) {
+            // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
+            let mls_group_id = if group_id_bytes.len() == 32 {
+                // This is a Nostr group ID, need to find the corresponding MLS group
+                match self.mls_service.load_group_by_nostr_id(&group_id_bytes).await {
+                    Ok(Some(group_state)) => group_state.group_id,
+                    Ok(None) => {
+                        return Err("Group not found by Nostr ID".to_string());
+                    },
+                    Err(e) => {
+                        return Err(format!("MLS operation failed: {}", e));
+                    }
+                }
+            } else {
+                // This is an MLS group ID
+                group_id_bytes
+            };
+            
+            match self.dialog_lib.fetch_all_messages(&mls_group_id).await {
+                Ok(result) => Ok(result.messages),
+                Err(e) => Err(format!("Failed to fetch messages: {}", e))
+            }
+        } else {
+            Err("Invalid conversation ID format".to_string())
+        }
+    }
+    
+    /// Display messages for the active conversation
+    fn display_conversation_messages(&mut self, conversation_id: &str) {
+        if let Some(messages) = self.conversation_messages.get(conversation_id).cloned() {
+            for message in messages {
+                let sender_name = if let Some(contact) = self.contacts.iter().find(|c| c.pubkey == message.sender) {
+                    contact.name.clone().unwrap_or_else(|| format!("{}...", &message.sender.to_hex()[0..8]))
+                } else {
+                    format!("{}...", &message.sender.to_hex()[0..8])
+                };
+                
+                // Format timestamp
+                let timestamp = chrono::DateTime::from_timestamp(message.timestamp, 0)
+                    .map(|dt| dt.with_timezone(&chrono::Local).format("[%H:%M]").to_string())
+                    .unwrap_or_else(|| "[??:??]".to_string());
+                    
+                self.add_message(&format!("{} {}: {}", timestamp, sender_name, message.content));
+            }
+        }
+    }
+    
+    /// Fetch only new messages for the active conversation (incremental update)
+    async fn fetch_new_messages_for_active_conversation(&mut self) -> Result<(), String> {
+        if let Some(active_id) = self.active_conversation.clone() {
+            // Get the latest timestamp from existing messages
+            let latest_timestamp = self.conversation_messages.get(&active_id)
+                .and_then(|messages| messages.iter().map(|m| m.timestamp).max())
+                .unwrap_or(0);
+            
+            // Fetch all messages (the fetch_all_messages method includes deduplication)
+            match self.load_conversation_messages(&active_id).await {
+                Ok(all_messages) => {
+                    // Filter to only new messages (after our latest timestamp)
+                    let new_messages: Vec<Message> = all_messages
+                        .into_iter()
+                        .filter(|msg| msg.timestamp > latest_timestamp)
+                        .collect();
+                    
+                    if !new_messages.is_empty() {
+                        // Add new messages to our stored collection
+                        let stored_messages = self.conversation_messages
+                            .entry(active_id.clone())
+                            .or_insert_with(Vec::new);
+                        stored_messages.extend(new_messages.clone());
+                        
+                        // Sort by timestamp to maintain chronological order
+                        stored_messages.sort_by_key(|msg| msg.timestamp);
+                        
+                        // Display only the new messages
+                        for message in new_messages {
+                            let sender_name = if let Some(contact) = self.contacts.iter().find(|c| c.pubkey == message.sender) {
+                                contact.name.clone().unwrap_or_else(|| format!("{}...", &message.sender.to_hex()[0..8]))
+                            } else {
+                                format!("{}...", &message.sender.to_hex()[0..8])
+                            };
+                            
+                            // Format timestamp
+                            let timestamp = chrono::DateTime::from_timestamp(message.timestamp, 0)
+                                .map(|dt| dt.with_timezone(&chrono::Local).format("[%H:%M]").to_string())
+                                .unwrap_or_else(|| "[??:??]".to_string());
+                                
+                            self.add_message(&format!("{} {}: {}", timestamp, sender_name, message.content));
+                        }
+                    }
+                }
+                Err(e) => {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
     
     pub fn add_message_with_type(&mut self, message: &str, message_type: MessageType) {
@@ -1550,72 +1677,6 @@ impl App {
         }
     }
     
-    async fn fetch_active_conversation_messages(&mut self) -> Result<(), String> {
-        if let Some(ref active_id) = self.active_conversation {
-            if let Some(conv) = self.conversations.iter().find(|c| c.id == *active_id).cloned() {
-                if let Ok(group_id_bytes) = hex::decode(&conv.id) {
-                    // Handle both MLS group ID (16 bytes) and Nostr group ID (32 bytes)
-                    let mls_group_id = if group_id_bytes.len() == 32 {
-                        // This is a Nostr group ID, need to find the corresponding MLS group
-                        match self.mls_service.load_group_by_nostr_id(&group_id_bytes).await {
-                            Ok(Some(group_state)) => group_state.group_id,
-                            Ok(None) => {
-                                return Err("Group not found by Nostr ID".to_string());
-                            },
-                            Err(e) => {
-                                return Err(format!("MLS operation failed: {}", e));
-                            }
-                        }
-                    } else {
-                        // This is an MLS group ID
-                        group_id_bytes
-                    };
-                    
-                    match self.dialog_lib.fetch_messages(&mls_group_id).await {
-                        Ok(result) => {
-                            // First show any processing errors
-                            // Processing errors are not tracked in the new version
-                            
-                            // Then show the messages
-                            if result.messages.is_empty() {
-                                self.add_message("No messages in this conversation yet.");
-                            } else {
-                                self.add_message(&format!("Fetched {} messages:", result.messages.len()));
-                                self.add_message("");
-                                
-                                for msg in result.messages {
-                                    // Get sender name from contacts or use truncated pubkey
-                                    let own_pubkey = self.dialog_lib.get_own_pubkey().await.ok();
-                                    let sender_name = if own_pubkey.as_ref() == Some(&msg.sender) {
-                                        "You".to_string()
-                                    } else if let Some(contact) = self.contacts.iter().find(|c| c.pubkey == msg.sender) {
-                                        contact.name.clone().unwrap_or_else(|| "Unknown".to_string())
-                                    } else {
-                                        format!("{}...", &msg.sender.to_hex()[0..8])
-                                    };
-                                    
-                                    self.add_message(&format!("{} {}: {}", format_timestamp(), sender_name, msg.content));
-                                }
-                                
-                                self.add_message("");
-                                self.add_message("--- End of messages ---");
-                            }
-                            Ok(())
-                        }
-                        Err(e) => {
-                            Err(format!("Error fetching messages: {}", e))
-                        }
-                    }
-                } else {
-                    Err("Invalid conversation ID format".to_string())
-                }
-            } else {
-                Err("Active conversation not found.".to_string())
-            }
-        } else {
-            Err("No active conversation".to_string())
-        }
-    }
     
     pub fn sidebar_up(&mut self) {
         let total_items = self.conversations.len() + self.contacts.len() + self.pending_invites_list.len();
@@ -1638,10 +1699,8 @@ impl App {
         if self.sidebar_selection < conv_count {
             // Selected a conversation
             if let Some(conv) = self.conversations.get(self.sidebar_selection) {
-                let _ = self.dialog_lib.switch_conversation(&conv.id).await;
-                self.active_conversation = Some(conv.id.clone());
                 self.show_sidebar = false;
-                self.add_message_with_type(&format!("Switched to: {}", conv.name), MessageType::Info);
+                let _ = self.switch_to_conversation(conv.id.clone()).await;
             }
         } else if self.sidebar_selection < conv_count + contact_count {
             // Selected a contact - could implement DM functionality later
@@ -1724,9 +1783,9 @@ impl App {
                             let conv_group_id = hex::decode(&conv.id).ok();
                             if let Some(ref conv_group_id) = conv_group_id {
                                 if conv_group_id == &group_id {
-                                    // Fetch messages for the active conversation
-                                    if let Err(e) = self.fetch_active_conversation_messages().await {
-                                        self.add_message_with_type(&format!("❌ Error fetching messages: {}", e), MessageType::Error);
+                                    // Fetch new messages incrementally
+                                    if let Err(e) = self.fetch_new_messages_for_active_conversation().await {
+                                        self.add_message_with_type(&format!("❌ Error fetching new messages: {}", e), MessageType::Error);
                                     }
                                 }
                             }

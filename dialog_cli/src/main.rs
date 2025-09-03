@@ -970,7 +970,7 @@ async fn main() -> Result<(), CliError> {
             let limit = sub_matches.get_one::<u32>("limit").cloned().unwrap_or(50) as usize;
             let since = sub_matches.get_one::<u64>("since").cloned().map(|v| v as i64);
             let storage = create_storage(&sk_hex).await?;
-            message::fetch_messages(&storage, group_id, limit, since).await?;
+            message::fetch_all_messages(&storage, group_id, limit, since).await?;
         }
         
         Some(("watch", sub_matches)) => {
@@ -990,7 +990,7 @@ async fn main() -> Result<(), CliError> {
             let format = sub_matches.get_one::<String>("format").unwrap();
             let storage = create_storage(&sk_hex).await?;
             // For now, use fetch_messages_with_result to get the messages
-            message::fetch_messages_with_result(&storage, group_id, 1000, None).await?;
+            message::fetch_all_messages_with_result(&storage, group_id, 1000, None).await?;
             println!("Messages would be exported to: {} in {} format", output, format);
         }
         

@@ -32,7 +32,7 @@ pub async fn send_message(
     Ok(EventId::from_slice(&[0; 32]).unwrap())
 }
 
-pub async fn fetch_messages(
+pub async fn fetch_all_messages(
     storage: &CliStorage,
     group_id: &str,
     limit: usize,
@@ -57,7 +57,7 @@ pub async fn fetch_messages(
     // Use the persistent DialogLib instance from storage
     // This ensures we use the same MLS instance that created the key packages
     
-    match storage.dialog_lib()?.fetch_messages(&mls_group_id).await {
+    match storage.dialog_lib()?.fetch_all_messages(&mls_group_id).await {
         Ok(result) => {
             if result.messages.is_empty() {
                 println!("No messages found in this group");
@@ -111,7 +111,7 @@ pub async fn fetch_messages(
     Ok(())
 }
 
-pub async fn fetch_messages_with_result(
+pub async fn fetch_all_messages_with_result(
     storage: &CliStorage,
     group_id: &str,
     limit: usize,
@@ -134,7 +134,7 @@ pub async fn fetch_messages_with_result(
     // Use the persistent DialogLib instance from storage
     // This ensures we use the same MLS instance that created the key packages
     
-    match storage.dialog_lib()?.fetch_messages(&mls_group_id).await {
+    match storage.dialog_lib()?.fetch_all_messages(&mls_group_id).await {
         Ok(result) => {
             let mut messages = result.messages;
             
@@ -190,7 +190,7 @@ pub async fn watch_group(
                 // Use the persistent DialogLib instance from storage
                 // This ensures we use the same MLS instance that created the key packages
                 
-                match storage.dialog_lib()?.fetch_messages(&group_id_bytes).await {
+                match storage.dialog_lib()?.fetch_all_messages(&group_id_bytes).await {
                     Ok(result) => {
                         if result.messages.len() > last_message_count {
                             // New messages found
@@ -273,7 +273,7 @@ pub async fn watch_all_groups(storage: &CliStorage) -> Result<(), CliError> {
                     // Use the persistent DialogLib instance from storage
                     // This ensures we use the same MLS instance that created the key packages
                     
-                    match storage.dialog_lib()?.fetch_messages(&group_state.group_id).await {
+                    match storage.dialog_lib()?.fetch_all_messages(&group_state.group_id).await {
                         Ok(result) => {
                             let last_count = last_message_counts.get(&group_id_hex).copied().unwrap_or(0);
                             

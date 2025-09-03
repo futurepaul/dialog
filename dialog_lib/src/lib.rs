@@ -47,6 +47,7 @@ use nostr::{Tag, TagKind, EventBuilder, Kind, Filter, Metadata, SingleLetterTag}
 use tokio::sync::{mpsc, RwLock, Mutex};
 use std::time::Duration;
 use home::home_dir;
+use chrono;
 
 /// Main interface for the dialog library
 pub struct DialogLib {
@@ -439,6 +440,22 @@ impl DialogLib {
             debug_log!("Not publishing to relay - not connected");
         }
         
+        // Store our own message locally for complete conversation history
+        let local_message = crate::unified_store::LocalMessage {
+            group_id: group_id.to_vec(),
+            sender_pubkey: self.keys.public_key().to_hex(),
+            content: content.to_string(),
+            timestamp: Self::get_message_timestamp(),
+            nostr_event_id: Some(event_id.to_hex()),
+        };
+        
+        if let Err(e) = self.store.store_local_message(local_message).await {
+            debug_log!("Warning: Failed to store local message: {}", e);
+            // Don't fail the entire send operation if local storage fails
+        } else {
+            debug_log!("Successfully stored local message for group {}", hex::encode(group_id));
+        }
+        
         Ok(())
     }
     
@@ -825,373 +842,167 @@ impl DialogLib {
         Ok(())
     }
     
-    /// Fetch messages for a conversation
-    pub async fn fetch_messages(&self, group_id: &GroupId) -> Result<MessageFetchResult> {
-        use crate::types::Message;
-        use crate::event_kinds;
-        use nostr::{SingleLetterTag, Alphabet};
-        use nostr::base64::Engine;
+
+    /// Unified message fetching with better deduplication and ordering (Phase 2)
+    /// 
+    /// This method implements the BETTER_FETCH.md plan for unified message handling:
+    /// 1. Load our own sent messages from local storage
+    /// 2. Load received messages from local storage  
+    /// 3. Fetch messages from relay (if connected)
+    /// 4. Deduplicate and sort chronologically
+    pub async fn fetch_all_messages(&self, group_id: &GroupId) -> Result<MessageFetchResult> {
+        debug_log!("Starting unified message fetch for group: {}", hex::encode(group_id));
         
-        debug_log!("Fetching messages for group: {}", hex::encode(group_id));
+        let mut all_messages = Vec::new();
         
-        // Ensure we're connected for relay queries
-        let connection_status = *self.connection_status.read().await;
-        if connection_status != ConnectionStatus::Connected {
-            debug_log!("Not connected, attempting to connect for message fetch...");
-            self.toggle_connection().await?;
-            // Connection is already established by wait_for_connection in toggle_connection
-        }
+        // 1. Get our own sent messages
+        let own_messages = self.load_own_messages(group_id).await?;
+        debug_log!("Found {} own messages", own_messages.len());
+        all_messages.extend(own_messages);
         
-        // Build filter for group messages - need to handle both memory and SQLite backends
-        // Memory backend uses Kind::PrivateDirectMessage (4) with base64 encoding
-        // SQLite backend uses Kind::Custom(10553) with hex encoding
+        // 2. Get messages from others (local storage)
+        let received_messages = self.load_received_messages(group_id).await?;
+        debug_log!("Found {} received messages", received_messages.len());
+        all_messages.extend(received_messages);
         
-        // Get the Nostr group ID from the extension (NIP-EE spec requires 32-byte ID)
-        eprintln!("fetch_messages called with group_id: {}", hex::encode(group_id));
-        let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
-        let nostr_group_id_hex = hex::encode(&group_metadata.nostr_group_id);
-        eprintln!("fetch_messages: MLS group ID: {}", hex::encode(group_id));
-        eprintln!("fetch_messages: Nostr group ID from extension: {}", &nostr_group_id_hex);
-        debug_log!("Using Nostr group ID for filter: {}", &nostr_group_id_hex);
-        
-        let filter = Filter::new()
-            .kinds(vec![
-                Kind::PrivateDirectMessage,  // Memory backend (4)
-                Kind::Custom(10553),         // SQLite backend  
-                event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
-            ])
-            .custom_tag(
-                SingleLetterTag::lowercase(Alphabet::H), 
-                nostr_group_id_hex.clone()
-            )
-            .limit(50); // Reasonable default limit
-        
-        debug_log!("Building filter for message query:");
-        debug_log!("  Kinds: [4, 10553, 445]");
-        debug_log!("  h-tag value: {}", nostr_group_id_hex);
-        debug_log!("  Limit: 50");
-        
-        // Query events from local storage first
-        let mut events = match self.store.query_events(filter.clone()).await {
-            Ok(events) => {
-                events
-            },
-            Err(e) => {
-                debug_log!("Failed to query local events: {}", e);
-                Vec::new()
-            }
-        };
-        
-        eprintln!("Found {} events in local storage", events.len());
-        
-        // If connected to relay, also query from relay
-        if *self.connection_status.read().await == ConnectionStatus::Connected {
-            eprintln!("Querying relay for messages...");
+        // 3. Get messages from relay (if connected)
+        if self.is_connected().await {
+            let relay_messages = self.fetch_from_relay(group_id).await?;
+            debug_log!("Found {} relay messages", relay_messages.len());
             
-            // Let's also query WITHOUT the h-tag filter to see if there are ANY events
-            let broad_filter = Filter::new()
-                .kinds(vec![
-                    Kind::PrivateDirectMessage,  // Memory backend (4)
-                    Kind::Custom(10553),         // SQLite backend  
-                    event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
-                ])
-                .limit(100);
-            
-            eprintln!("First doing broad query without h-tag filter to see all events...");
-            match self.client.fetch_events(broad_filter, Duration::from_secs(5)).await {
-                Ok(all_events) => {
-                    let all_event_vec: Vec<nostr::Event> = all_events.into_iter().collect();
-                    eprintln!("Found {} total events of our kinds on relay", all_event_vec.len());
-                    
-                    // Check which have our h-tag
-                    let mut matching_count = 0;
-                    for event in &all_event_vec {
-                        eprintln!("Event {} kind {} has {} tags", event.id, event.kind, event.tags.len());
-                        for tag in event.tags.iter() {
-                            if tag.kind() == nostr::TagKind::SingleLetter(nostr::SingleLetterTag::lowercase(nostr::Alphabet::H)) {
-                                if let Some(h_value) = tag.content() {
-                                    eprintln!("  Event {} has h-tag: {}", event.id, h_value);
-                                    if h_value == nostr_group_id_hex {
-                                        matching_count += 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    eprintln!("Of those, {} have our h-tag: {}", matching_count, nostr_group_id_hex);
-                }
-                Err(e) => {
-                    debug_log!("Failed to do broad query: {}", e);
-                }
+            // Store relay messages locally for offline access
+            for _msg in &relay_messages {
+                // Only store if we can create a proper event for it
+                // This is handled in fetch_from_relay() method now
             }
             
-            // Now do the filtered query
-            eprintln!("Now querying with h-tag filter for: {}", nostr_group_id_hex);
-            match self.client.fetch_events(filter, Duration::from_secs(5)).await {
-                Ok(relay_events) => {
-                    let relay_event_vec: Vec<nostr::Event> = relay_events.into_iter().collect();
-                    eprintln!("Found {} events from relay with h-tag filter", relay_event_vec.len());
-                    
-                    // Store relay events locally for future offline access
-                    for event in &relay_event_vec {
-                        if let Err(e) = self.store.store_event(event.clone()).await {
-                            debug_log!("Failed to store relay event locally: {}", e);
-                        }
-                    }
-                    
-                    // Add relay events to our list (deduplication will happen later)
-                    events.extend(relay_event_vec);
-                }
-                Err(e) => {
-                    debug_log!("Failed to query relay: {}", e);
-                }
-            }
+            all_messages.extend(relay_messages);
         } else {
-            debug_log!("Not connected to relay, using only local events");
+            debug_log!("Not connected - using only local messages");
         }
         
-        // Deduplicate events by ID
-        let mut seen_ids = std::collections::HashSet::new();
-        events.retain(|event| seen_ids.insert(event.id));
-        
-        let total_events = events.len();
-        eprintln!("Found {} potential message events after dedup", total_events);
-        
-        // List all events we found for debugging
-        for (i, event) in events.iter().enumerate() {
-            debug_log!("Event {}: id={}, kind={}, created_at={}, content_len={}", 
-                i + 1, event.id, event.kind, event.created_at, event.content.len());
-            
-            // Show h tag if present
-            for tag in event.tags.iter() {
-                if tag.kind() == nostr::TagKind::SingleLetter(nostr::SingleLetterTag::lowercase(nostr::Alphabet::H)) {
-                    if let Some(h_value) = tag.content() {
-                        debug_log!("  h-tag: {}", h_value);
-                    }
-                }
-            }
-        }
-        
-        let mut messages = Vec::new();
-        
-        // Process each event and attempt to decrypt
-        for (idx, event) in events.into_iter().enumerate() {
-            eprintln!("Processing event #{} {} (kind: {})", idx + 1, event.id, event.kind);
-            
-            // Decode the ciphertext based on the event kind
-            let ciphertext = if event.kind == Kind::PrivateDirectMessage {
-                // Memory backend: base64 encoded
-                match nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
-                    Ok(data) => data,
-                    Err(e) => {
-                        debug_log!("Failed to decode base64 content from event {}: {}", event.id, e);
-                        continue;
-                    }
-                }
-            } else if event.kind == Kind::Custom(10553) {
-                // SQLite backend: hex encoded
-                match hex::decode(&event.content) {
-                    Ok(data) => data,
-                    Err(e) => {
-                        debug_log!("Failed to decode hex content from event {}: {}", event.id, e);
-                        continue;
-                    }
-                }
-            } else if event.kind == event_kinds::MLS_GROUP_MESSAGE {
-                // Standard MLS: NIP-44 encrypted MLS content (as per NIP-EE spec)
-                // First decrypt NIP-44 layer using exporter_secret-derived keys
-                
-                eprintln!("Event content (first 100 chars): {}", &event.content.chars().take(100).collect::<String>());
-                eprintln!("Event content length: {}", event.content.len());
-                eprintln!("Event author (ephemeral key): {}", event.pubkey);
-                
-                // Get the group state to access exporter secrets
-                let group_state = match self.mls_service.load_group(group_id).await? {
-                    Some(state) => state,
-                    None => {
-                        debug_log!("Group not found for NIP-44 decryption, skipping");
-                        continue;
-                    }
-                };
-                
-                debug_log!("Current group epoch: {}", group_state.epoch);
-                
-                // Try to decrypt with current and previous epoch secrets
-                let mut nip44_decrypted = None;
-                eprintln!("Group has {} epoch secrets available: {:?}", 
-                    group_state.exporter_secrets.len(), 
-                    group_state.exporter_secrets.keys().collect::<Vec<_>>());
-                
-                for (epoch, exporter_secret) in group_state.exporter_secrets.iter().rev() {
-                    eprintln!("Trying to decrypt with epoch {} exporter secret", epoch);
-                    eprintln!("  Exporter secret (first 16 bytes): {:?}", &exporter_secret[..16]);
-                    
-                    // Derive NIP-44 keys from exporter secret
-                    if let Ok(secret_key) = nostr::secp256k1::SecretKey::from_slice(exporter_secret) {
-                        let nip44_keys = nostr::Keys::new(secret_key.into());
-                        eprintln!("  Derived pubkey: {}", nip44_keys.public_key());
-                        
-                        // Try to decrypt NIP-44 layer
-                        // NIP-44: Both sender and receiver use the same exporter-derived keypair
-                        // Use decrypt_to_bytes to handle binary MLS ciphertext
-                        match nostr::nips::nip44::decrypt_to_bytes(
-                            nip44_keys.secret_key(),
-                            &nip44_keys.public_key(),  // Use the exporter-derived public key (same for all group members)
-                            event.content.clone()
-                        ) {
-                            Ok(mls_ciphertext) => {
-                                eprintln!("  Successfully decrypted NIP-44 layer with epoch {}, got {} bytes", epoch, mls_ciphertext.len());
-                                nip44_decrypted = Some(mls_ciphertext);
-                                break;
-                            }
-                            Err(e) => {
-                                eprintln!("  Failed with epoch {}: {:?}", epoch, e);
-                                // If it's InvalidHmac, it might be that we're using the wrong epoch
-                                // Continue trying other epochs
-                            }
-                        }
-                    } else {
-                        eprintln!("  Failed to create secret key from exporter secret");
-                    }
-                }
-                
-                match nip44_decrypted {
-                    Some(data) => {
-                        eprintln!("Successfully decrypted NIP-44 layer, {} bytes", data.len());
-                        data
-                    },
-                    None => {
-                        eprintln!("Failed to decrypt NIP-44 layer for event {}", event.id);
-                        continue;
-                    }
-                }
-            } else {
-                debug_log!("Unexpected event kind {} for event {}", event.kind, event.id);
-                continue;
-            };
-            
-            debug_log!("Decoded {} bytes of ciphertext from event {}", ciphertext.len(), event.id);
-            
-            // PHASE 3 FLATTENING: Load group state for MLS decryption
-            // Note: For MLS_GROUP_MESSAGE events, we already loaded the group state above
-            let group_state = if event.kind == event_kinds::MLS_GROUP_MESSAGE {
-                // We already loaded it for NIP-44 decryption
-                match self.mls_service.load_group(group_id).await? {
-                    Some(state) => state,
-                    None => {
-                        debug_log!("Group not found for MLS decryption, skipping");
-                        continue;  
-                    }
-                }
-            } else {
-                // Load group state for other event types
-                match self.mls_service.load_group(group_id).await? {
-                    Some(state) => state,
-                    None => {
-                        debug_log!("Group not found for message, skipping");
-                        continue;
-                    }
-                }
-            };
-            
-            // Attempt to decrypt the message using the MLS service
-            eprintln!("Attempting MLS decryption with {} bytes of ciphertext", ciphertext.len());
-            match self.mls_service.decrypt_message(&group_state, &ciphertext).await {
-                Ok(decryption_result) => {
-                    eprintln!("Successfully decrypted MLS message from event {}", event.id);
-                    
-                    // If decryption resulted in updated group state (commit was processed), 
-                    // we need to update the cached state to preserve new exporter secrets
-                    if let Some(ref new_state) = decryption_result.updated_state {
-                        debug_log!("Group state updated to epoch {}, caching new state", new_state.epoch);
-                        if let Err(e) = self.store.cache_mls_state(
-                            &new_state.group_id,
-                            crate::unified_store::MlsStateType::GroupStateCache,
-                            new_state.serialized_group.clone()
-                        ).await {
-                            debug_log!("Failed to cache updated group state: {}", e);
-                        }
-                    }
-                    
-                    // Convert decrypted content to string
-                    let content = match String::from_utf8(decryption_result.plaintext) {
-                        Ok(text) => text,
-                        Err(e) => {
-                            debug_log!("Failed to convert decrypted content to UTF-8 for event {}: {}", event.id, e);
-                            continue;
-                        }
-                    };
-                    
-                    // Create message object
-                    let message = Message {
-                        sender: decryption_result.sender,
-                        content: content.clone(),
-                        timestamp: event.created_at.as_u64() as i64,
-                        id: Some(event.id.to_hex()),
-                    };
-                    
-                    debug_log!("Added message from {}: {}", message.sender.to_hex(), content);
-                    messages.push(message);
-                }
-                Err(e) => {
-                    eprintln!("Failed to decrypt message from event {}: {}", event.id, e);
-                    // Don't fail the entire operation for one bad message
-                    continue;
-                }
-            }
-        }
-        
-        // Sort messages by timestamp (oldest first)
-        messages.sort_by_key(|msg| msg.timestamp);
-        
-        debug_log!("=== FETCH MESSAGES SUMMARY ===");
-        debug_log!("Total events found: {}", total_events);
-        debug_log!("Successfully decrypted: {}", messages.len());
-        debug_log!("Failed to decrypt: {}", total_events - messages.len());
-        debug_log!("Group ID filter: {}", hex::encode(group_id));
-        debug_log!("Nostr Group ID filter: {}", hex::encode(&group_metadata.nostr_group_id));
-        debug_log!("==============================");
+        // 4. Deduplicate and sort
+        let final_messages = self.dedupe_and_sort_messages(all_messages)?;
+        debug_log!("Final message count after dedup: {}", final_messages.len());
         
         Ok(MessageFetchResult {
-            messages,
-            has_more: false, // TODO: Implement pagination if needed
+            messages: final_messages,
+            has_more: false, // TODO: Implement pagination if needed  
         })
     }
     
-    /// Subscribe to real-time updates for all groups
-    pub async fn subscribe_to_groups(&self, _ui_sender: mpsc::Sender<UiUpdate>) -> Result<()> {
+    /// Subscribe to real-time updates for all groups (Phase 3 implementation)
+    pub async fn subscribe_to_groups(&self, ui_sender: mpsc::Sender<UiUpdate>) -> Result<()> {
+        use crate::event_kinds;
+        use nostr_sdk::RelayPoolNotification;
+        
         // Cancel any existing subscription
         if let Some(handle) = self.subscription_handle.lock().await.take() {
             handle.abort();
         }
         
-        // Create new subscription
+        debug_log!("Starting real-time subscription for all groups");
+        
+        // Create subscription for group messages and invites
         let client = self.client.clone();
         let _mls_service = self.mls_service.clone();
-        let _keys = self.keys.clone();
+        let keys = self.keys.clone();
         
         let handle = tokio::spawn(async move {
-            // Subscribe to relevant events
-            // Create a combined filter for multiple kinds
+            // Subscribe to relevant event kinds
             let filter = Filter::new()
-                .kinds(vec![Kind::Custom(104), Kind::GiftWrap]);
+                .kinds(vec![
+                    Kind::PrivateDirectMessage,  // Memory backend (4)
+                    Kind::Custom(10553),         // SQLite backend  
+                    event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
+                    Kind::GiftWrap,              // Invitations (1059)
+                ])
+                .since(nostr::Timestamp::now()); // Only new events
                 
-            let subscription = client.subscribe(filter, None).await;
+            debug_log!("Subscribing with filter: kinds=[4, 10553, 445, 1059], since=now");
             
-            if subscription.is_ok() {
-                loop {
-                    match client.notifications().recv().await {
-                        Ok(_notification) => {
-                            // Process the notification
-                            // TODO: Implement event processing and UI update generation
+            match client.subscribe(filter, None).await {
+                Ok(_subscription_id) => {
+                    debug_log!("Successfully subscribed to relay events");
+                    
+                    // Process incoming events
+                    loop {
+                        match client.notifications().recv().await {
+                            Ok(notification) => {
+                                match notification {
+                                    RelayPoolNotification::Event { event, .. } => {
+                                        debug_log!("Received event {} (kind: {})", event.id, event.kind);
+                                        
+                                        // Handle different event types
+                                        if event.kind == Kind::GiftWrap {
+                                            // Handle invitations
+                                            match nostr::nips::nip59::UnwrappedGift::from_gift_wrap(&keys, &event).await {
+                                                Ok(unwrapped) => {
+                                                    if unwrapped.rumor.kind == Kind::MlsWelcome {
+                                                        debug_log!("Received new invitation");
+                                                        // Send invitation update
+                                                        let _ = ui_sender.send(UiUpdate::GroupHasNewMessages { 
+                                                            group_id: b"invites".to_vec() 
+                                                        }).await;
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    debug_log!("Failed to unwrap gift: {}", e);
+                                                }
+                                            }
+                                        } else if matches!(event.kind, Kind::PrivateDirectMessage | Kind::Custom(10553)) || 
+                                                  event.kind == event_kinds::MLS_GROUP_MESSAGE {
+                                            // Handle group messages
+                                            // Extract group ID from h-tag
+                                            let mut group_id = None;
+                                            for tag in event.tags.iter() {
+                                                if let nostr::TagKind::SingleLetter(nostr::SingleLetterTag { character, .. }) = tag.kind() {
+                                                    if character == nostr::Alphabet::H {
+                                                        if let Some(h_value) = tag.content() {
+                                                            if let Ok(gid_bytes) = hex::decode(h_value) {
+                                                                group_id = Some(gid_bytes);
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            
+                                            if let Some(gid) = group_id {
+                                                debug_log!("New message for group: {}", hex::encode(&gid));
+                                                // Notify TUI that this group has new messages
+                                                let _ = ui_sender.send(UiUpdate::GroupHasNewMessages { 
+                                                    group_id: gid 
+                                                }).await;
+                                            } else {
+                                                debug_log!("Message event missing h-tag group ID");
+                                            }
+                                        }
+                                    }
+                                    RelayPoolNotification::Message { message, .. } => {
+                                        debug_log!("Relay message: {:?}", message);
+                                    }
+                                    RelayPoolNotification::Shutdown => {
+                                        debug_log!("Relay shutdown");
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                debug_log!("Notification channel error: {}", e);
+                                break;
+                            }
                         }
-                        Err(_) => break,
                     }
+                }
+                Err(e) => {
+                    debug_log!("Failed to subscribe to relay: {}", e);
                 }
             }
         });
         
         *self.subscription_handle.lock().await = Some(handle);
+        debug_log!("Real-time subscription started");
         Ok(())
     }
     
@@ -1312,6 +1123,260 @@ impl DialogLib {
         }
         
         Ok(())
+    }
+
+    // Helper methods for unified message fetching (Phase 2)
+    
+    /// Load our own sent messages from local storage
+    async fn load_own_messages(&self, group_id: &GroupId) -> Result<Vec<Message>> {
+        let local_messages = self.store.load_local_messages(group_id).await
+            .map_err(|e| DialogError::General(format!("Failed to load local messages: {}", e)))?;
+            
+        let messages = local_messages.into_iter().map(|local_msg| Message {
+            sender: PublicKey::from_hex(&local_msg.sender_pubkey)
+                .unwrap_or_else(|_| self.keys.public_key()),
+            content: local_msg.content,
+            timestamp: local_msg.timestamp,
+            id: local_msg.nostr_event_id,
+        }).collect();
+        
+        Ok(messages)
+    }
+    
+    /// Load received messages from local storage (simplified - reuses existing logic)
+    async fn load_received_messages(&self, group_id: &GroupId) -> Result<Vec<Message>> {
+        use crate::event_kinds;
+        use nostr::{SingleLetterTag, Alphabet};
+        
+        // Get the Nostr group ID from the extension
+        let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
+        let nostr_group_id_hex = hex::encode(&group_metadata.nostr_group_id);
+        
+        let filter = Filter::new()
+            .kinds(vec![
+                Kind::PrivateDirectMessage,  // Memory backend (4)
+                Kind::Custom(10553),         // SQLite backend  
+                event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
+            ])
+            .custom_tag(
+                SingleLetterTag::lowercase(Alphabet::H), 
+                nostr_group_id_hex
+            )
+            .limit(50);
+        
+        // Query events from local storage only
+        let events = self.store.query_events(filter).await
+            .map_err(|e| DialogError::General(format!("Failed to query local events: {}", e)))?;
+            
+        // Process and decrypt events (reuse existing logic)
+        let messages = self.process_message_events(events, group_id).await?;
+        Ok(messages)
+    }
+    
+    /// Check if we're connected to relay
+    async fn is_connected(&self) -> bool {
+        *self.connection_status.read().await == ConnectionStatus::Connected
+    }
+    
+    /// Fetch messages from relay (simplified - reuses existing logic)
+    async fn fetch_from_relay(&self, group_id: &GroupId) -> Result<Vec<Message>> {
+        use crate::event_kinds;
+        use nostr::{SingleLetterTag, Alphabet};
+        use std::time::Duration;
+        
+        // Get the Nostr group ID from the extension
+        let group_metadata = self.mls_service.get_group_metadata(group_id).await?;
+        let nostr_group_id_hex = hex::encode(&group_metadata.nostr_group_id);
+        
+        let filter = Filter::new()
+            .kinds(vec![
+                Kind::PrivateDirectMessage,  // Memory backend (4)
+                Kind::Custom(10553),         // SQLite backend  
+                event_kinds::MLS_GROUP_MESSAGE, // Standard MLS kind (445)
+            ])
+            .custom_tag(
+                SingleLetterTag::lowercase(Alphabet::H), 
+                nostr_group_id_hex
+            )
+            .limit(50);
+        
+        // Query from relay
+        match self.client.fetch_events(filter, Duration::from_secs(5)).await {
+            Ok(relay_events) => {
+                let relay_event_vec: Vec<nostr::Event> = relay_events.into_iter().collect();
+                debug_log!("Found {} events from relay", relay_event_vec.len());
+                
+                // Store relay events locally for future offline access
+                for event in &relay_event_vec {
+                    if let Err(e) = self.store.store_event(event.clone()).await {
+                        debug_log!("Failed to store relay event locally: {}", e);
+                    }
+                }
+                
+                // Process and decrypt events
+                let messages = self.process_message_events(relay_event_vec, group_id).await?;
+                Ok(messages)
+            }
+            Err(e) => {
+                debug_log!("Failed to query relay: {}", e);
+                Ok(Vec::new()) // Return empty instead of failing
+            }
+        }
+    }
+    
+    /// Deduplicate and sort messages chronologically
+    fn dedupe_and_sort_messages(&self, mut messages: Vec<Message>) -> Result<Vec<Message>> {
+        // Sort by timestamp (oldest first)
+        messages.sort_by_key(|msg| msg.timestamp);
+        
+        // Deduplicate by message ID and content+timestamp for messages without IDs
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_content = std::collections::HashSet::new();
+        
+        messages.retain(|msg| {
+            // If message has an event ID, use that for deduplication
+            if let Some(ref id) = msg.id {
+                seen_ids.insert(id.clone())
+            } else {
+                // For messages without IDs (like local messages), dedupe by content+timestamp+sender
+                let key = format!("{}:{}:{}", msg.sender.to_hex(), msg.timestamp, msg.content);
+                seen_content.insert(key)
+            }
+        });
+        
+        Ok(messages)
+    }
+    
+    /// Process and decrypt Nostr events into messages (extracted from fetch_messages)
+    async fn process_message_events(&self, events: Vec<nostr::Event>, group_id: &GroupId) -> Result<Vec<Message>> {
+        use crate::event_kinds;
+        use nostr::base64::Engine;
+        
+        let mut messages = Vec::new();
+        
+        for (idx, event) in events.into_iter().enumerate() {
+            debug_log!("Processing event #{} {} (kind: {})", idx + 1, event.id, event.kind);
+            
+            // Decode the ciphertext based on the event kind (same logic as fetch_messages)
+            let ciphertext = if event.kind == Kind::PrivateDirectMessage {
+                // Memory backend: base64 encoded
+                match nostr::base64::engine::general_purpose::STANDARD.decode(&event.content) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        debug_log!("Failed to decode base64 content from event {}: {}", event.id, e);
+                        continue;
+                    }
+                }
+            } else if event.kind == Kind::Custom(10553) {
+                // SQLite backend: hex encoded
+                match hex::decode(&event.content) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        debug_log!("Failed to decode hex content from event {}: {}", event.id, e);
+                        continue;
+                    }
+                }
+            } else if event.kind == event_kinds::MLS_GROUP_MESSAGE {
+                // Standard MLS: NIP-44 encrypted MLS content
+                debug_log!("Processing NIP-44 encrypted MLS message from event {}", event.id);
+                
+                // Load the group state first to get exporter secrets
+                let group_state = match self.mls_service.load_group(group_id).await? {
+                    Some(state) => state,
+                    None => {
+                        debug_log!("Group not found for NIP-44 decryption, skipping");
+                        continue;  
+                    }
+                };
+                
+                // Try to decrypt NIP-44 layer using each epoch's exporter secret
+                let mut nip44_decrypted = None;
+                
+                for (epoch, exporter_secret) in group_state.exporter_secrets.iter().rev() {
+                    debug_log!("Trying to decrypt NIP-44 with epoch {} exporter secret", epoch);
+                    
+                    if let Ok(secret_key) = nostr::secp256k1::SecretKey::from_slice(exporter_secret) {
+                        let nip44_keys = nostr::Keys::new(secret_key.into());
+                        
+                        match nostr::nips::nip44::decrypt_to_bytes(
+                            nip44_keys.secret_key(),
+                            &nip44_keys.public_key(),
+                            event.content.clone()
+                        ) {
+                            Ok(mls_ciphertext) => {
+                                debug_log!("Successfully decrypted NIP-44 layer with epoch {}", epoch);
+                                nip44_decrypted = Some(mls_ciphertext);
+                                break;
+                            }
+                            Err(_) => {
+                                // Try next epoch
+                                continue;
+                            }
+                        }
+                    }
+                }
+                
+                match nip44_decrypted {
+                    Some(data) => data,
+                    None => {
+                        debug_log!("Failed to decrypt NIP-44 layer for event {}", event.id);
+                        continue;
+                    }
+                }
+            } else {
+                debug_log!("Unexpected event kind {} for event {}", event.kind, event.id);
+                continue;
+            };
+            
+            // Get the group state for decryption
+            let group_state = match self.mls_service.load_group(group_id).await? {
+                Some(state) => state,
+                None => {
+                    debug_log!("Group not found for message, skipping");
+                    continue;
+                }
+            };
+            
+            // Attempt to decrypt the message using the MLS service
+            match self.mls_service.decrypt_message(&group_state, &ciphertext).await {
+                Ok(decryption_result) => {
+                    let content = String::from_utf8_lossy(&decryption_result.plaintext);
+                    
+                    // Create message object
+                    let message = Message {
+                        sender: decryption_result.sender,
+                        content: content.to_string(),
+                        timestamp: Self::normalize_timestamp(event.created_at.as_u64() as i64),
+                        id: Some(event.id.to_hex()),
+                    };
+                    
+                    debug_log!("Added message from {}: {}", message.sender.to_hex(), content);
+                    messages.push(message);
+                }
+                Err(e) => {
+                    debug_log!("Failed to decrypt message from event {}: {}", event.id, e);
+                    // Don't fail the entire operation for one bad message
+                    continue;
+                }
+            }
+        }
+        
+        Ok(messages)
+    }
+    
+    /// Get current timestamp in consistent format for message storage
+    fn get_message_timestamp() -> i64 {
+        chrono::Utc::now().timestamp()
+    }
+    
+    /// Normalize timestamp from various sources to consistent i64 format
+    fn normalize_timestamp(timestamp: i64) -> i64 {
+        // Ensure timestamp is in seconds, not milliseconds
+        if timestamp > 1_000_000_000_000 {
+            timestamp / 1000  // Convert from milliseconds to seconds
+        } else {
+            timestamp
+        }
     }
 }
 

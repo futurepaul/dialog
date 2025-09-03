@@ -39,6 +39,7 @@ pub const KIND_DECRYPTED_MESSAGE_CACHE: Kind = Kind::Custom(29001);
 pub const KIND_GROUP_STATE_CACHE: Kind = Kind::Custom(29002);
 pub const KIND_PROCESSING_CHECKPOINT: Kind = Kind::Custom(29003);
 pub const KIND_CONTACT_LIST: Kind = Kind::Custom(29004);
+pub const KIND_LOCAL_MESSAGES: Kind = Kind::Custom(29005);
 
 #[derive(Debug)]
 pub struct UnifiedEventStore {
@@ -338,6 +339,54 @@ impl UnifiedEventStore {
             Ok(Vec::new())
         }
     }
+
+    /// Store a locally sent message
+    pub async fn store_local_message(&self, message: LocalMessage) -> Result<()> {
+        let message_json = serde_json::to_string(&message)?;
+        let encrypted_content = self.encrypt_for_self(message_json.as_bytes())?;
+        
+        let event = EventBuilder::new(KIND_LOCAL_MESSAGES, encrypted_content)
+            .tag(Tag::custom(
+                TagKind::SingleLetter(SingleLetterTag::lowercase(Alphabet::G)), 
+                vec![hex::encode(&message.group_id)]
+            ))
+            .tag(Tag::custom(
+                TagKind::Custom("timestamp".into()), 
+                vec![message.timestamp.to_string()]
+            ))
+            .sign(&self.keys).await?;
+        
+        self.store_event(event).await?;
+        Ok(())
+    }
+
+    /// Load locally sent messages for a specific group
+    pub async fn load_local_messages(&self, group_id: &[u8]) -> Result<Vec<LocalMessage>> {
+        let group_id_hex = hex::encode(group_id);
+        
+        let filter = Filter::new()
+            .kind(KIND_LOCAL_MESSAGES)
+            .author(self.keys.public_key())
+            .custom_tag(SingleLetterTag::lowercase(Alphabet::G), group_id_hex); // Using 'g' for group_id
+        
+        let events = self.query_events(filter).await?;
+        let mut messages = Vec::new();
+        
+        for event in events {
+            // Decrypt the content
+            let decrypted_data = self.decrypt_from_self(&event.content)?;
+            let message_json = String::from_utf8(decrypted_data)
+                .map_err(|e| UnifiedStoreError::Database(format!("Invalid UTF-8: {}", e)))?;
+            
+            // Deserialize message
+            let message: LocalMessage = serde_json::from_str(&message_json)?;
+            messages.push(message);
+        }
+        
+        // Sort by timestamp (oldest first)
+        messages.sort_by_key(|msg| msg.timestamp);
+        Ok(messages)
+    }
 }
 
 
@@ -349,6 +398,15 @@ pub struct DecryptedMessage {
     pub content: String,
     pub timestamp: Timestamp,
     pub sequence_number: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalMessage {
+    pub group_id: Vec<u8>,
+    pub sender_pubkey: String,
+    pub content: String,
+    pub timestamp: i64,
+    pub nostr_event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
